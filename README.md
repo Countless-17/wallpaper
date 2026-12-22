@@ -11,6 +11,21 @@
 
 ## 桌面窗口版
 
+### 直接运行 EXE（无需安装 Python）
+
+直接双击项目目录里的 `dist\LightWallpaper.exe` 即可启动，也可以在 PowerShell 中运行：
+
+```powershell
+cd D:\DSH_workspace\wallpaper_tool
+.\dist\LightWallpaper.exe
+```
+
+这个 EXE 是单文件、无控制台窗口的桌面程序，内置了 Python 和 Tkinter。它和源码版共用 `%APPDATA%\WallpaperTool`，所以之前用命令行或源码版设置的壁纸目录、标签和轮换进度都会保留。`WALLPAPER_HOME` 仍可用于指定便携数据目录。
+
+EXE 没有做代码签名。自己打包生成的文件一般可以直接运行；如果从网络下载后被 Windows SmartScreen 拦下，需要先确认文件来源可信，再选择“更多信息 → 仍要运行”。
+
+### 从源码运行
+
 在项目目录运行：
 
 ```powershell
@@ -185,6 +200,17 @@ python -m unittest -v
 
 测试覆盖命令行核心和 Tkinter 窗口逻辑，使用假的壁纸设置函数，不会改动当前桌面壁纸。测试临时文件放在项目内的 `.test_tmp`，运行结束后自动清理。
 
+## 打包成 EXE
+
+在项目目录运行下面的命令，会创建独立的打包环境、安装固定版本的 PyInstaller，并生成 `dist\LightWallpaper.exe`：
+
+```powershell
+cd D:\DSH_workspace\wallpaper_tool
+powershell -NoProfile -ExecutionPolicy Bypass -File .\build_exe.ps1
+```
+
+脚本需要能访问 Python 包索引以下载 PyInstaller，过程中不会改动现有 Python 环境。重复打包会覆盖旧 EXE。`build/`、`dist/` 和 `.build-venv/` 是生成目录，已加入 `.gitignore`，不会提交到 Git 仓库；发布给同学时可以直接附带 `dist\LightWallpaper.exe`，或把它作为 GitHub Release 附件上传。数据仍保存在使用者的 `%APPDATA%\WallpaperTool`，不会写进程序目录。
+
 ## 项目结构
 
 ```text
@@ -193,7 +219,12 @@ wallpaper_tool/
 ├── wallpaper_gui.py   # 普通桌面窗口版（Tkinter）
 ├── test_wallpaper.py  # 核心与命令行测试
 ├── test_wallpaper_gui.py  # 桌面窗口逻辑测试
+├── build_exe.ps1      # 一键生成单文件 EXE
+├── dist/
+│   └── LightWallpaper.exe  # 打包产物（不提交 Git）
 ├── README.md
+├── spec.md
+├── 启动轻壁纸.bat
 └── .gitignore
 ```
 
