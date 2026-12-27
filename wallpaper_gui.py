@@ -22,6 +22,55 @@ from wallpaper import (
 
 MATCH_LABELS = {"all": "同时具备", "any": "具备任意一个"}
 LABEL_TO_MATCH = {label: value for value, label in MATCH_LABELS.items()}
+BASE_DPI = 96.0
+MAX_UI_SCALE = 4.0
+
+
+def enable_windows_dpi_awareness() -> bool:
+    """在创建 Tk 窗口前声明高 DPI 感知，避免 Windows 位图拉伸整个界面。"""
+    if sys.platform != "win32":
+        return False
+    try:
+        import ctypes
+
+        user32 = ctypes.windll.user32
+        try:
+            # Per-monitor aware v2：Windows 10 1703+。
+            if user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4)):
+                return True
+        except (AttributeError, OSError):
+            pass
+        try:
+            # PROCESS_PER_MONITOR_DPI_AWARE：Windows 8.1+。
+            if ctypes.windll.shcore.SetProcessDpiAwareness(2) == 0:
+                return True
+        except (AttributeError, OSError):
+            pass
+        try:
+            return bool(user32.SetProcessDPIAware())
+        except (AttributeError, OSError):
+            pass
+    except (AttributeError, OSError):
+        pass
+    return False
+
+
+def dpi_scale_for(dpi: float) -> float:
+    """把屏幕 DPI 转成界面缩放系数；100% 时保持原始尺寸。"""
+    try:
+        factor = float(dpi) / BASE_DPI
+    except (TypeError, ValueError):
+        return 1.0
+    if factor <= 0:
+        return 1.0
+    return min(MAX_UI_SCALE, max(1.0, factor))
+
+
+def scaled_pixels(value: int, scale: float) -> int:
+    """缩放像素常量；字体按磅值由 Tk 自身按 DPI 缩放，不要用它缩字体。"""
+    if value == 0:
+        return 0
+    return max(1, int(round(value * scale)))
 
 
 def interval_to_input(seconds: int) -> str:
@@ -65,6 +114,7 @@ class WallpaperApp:
         self._auto_interval = 0
         self._auto_tags: list[str] = []
         self._auto_match = "all"
+        self._ui_scale = dpi_scale_for(float(root.winfo_fpixels("1i")))
 
         self.folder_var = tk.StringVar()
         self.interval_var = tk.StringVar(value=interval_to_input(DEFAULT_INTERVAL_SECONDS))
@@ -81,40 +131,44 @@ class WallpaperApp:
         self._load_initial_state()
         self.root.update_idletasks()
         self.root.minsize(
-            max(860, self.root.winfo_reqwidth()),
-            max(700, self.root.winfo_reqheight()),
+            max(self._px(860), self.root.winfo_reqwidth()),
+            max(self._px(700), self.root.winfo_reqheight()),
         )
         self.root.protocol("WM_DELETE_WINDOW", self.close)
 
     # ---------- 界面构建 ----------
 
+    def _px(self, value: int) -> int:
+        return scaled_pixels(value, self._ui_scale)
+
     def _build_style(self) -> None:
         self.root.title("轻壁纸")
-        self.root.geometry("960x700")
-        self.root.minsize(840, 610)
+        self.root.geometry(f"{self._px(960)}x{self._px(700)}")
+        self.root.minsize(self._px(840), self._px(610))
         style = ttk.Style(self.root)
         if "vista" in style.theme_names():
             style.theme_use("vista")
         style.configure(".", font=("Microsoft YaHei UI", 10))
         style.configure("Title.TLabel", font=("Microsoft YaHei UI", 20, "bold"))
         style.configure("Muted.TLabel", foreground="#666666")
-        style.configure("Treeview", rowheight=27)
+        style.configure("Treeview", rowheight=self._px(27))
         style.configure("Treeview.Heading", font=("Microsoft YaHei UI", 10, "bold"))
 
     def _build_ui(self) -> None:
+        p = self._px
         self.root.columnconfigure(0, weight=1)
         self.root.rowconfigure(0, weight=1)
-        main = ttk.Frame(self.root, padding=(18, 12, 18, 10))
+        main = ttk.Frame(self.root, padding=(p(18), p(12), p(18), p(10)))
         main.grid(row=0, column=0, sticky="nsew")
         main.columnconfigure(0, weight=1)
         main.rowconfigure(4, weight=1)
 
         header = ttk.Frame(main)
-        header.grid(row=0, column=0, sticky="ew", pady=(0, 6))
+        header.grid(row=0, column=0, sticky="ew", pady=(0, p(6)))
         ttk.Label(header, text="轻壁纸", style="Title.TLabel").pack(side="left")
         ttk.Label(
             header, text="只换喜欢的，给桌面留一点新鲜感。", style="Muted.TLabel"
-        ).pack(side="left", padx=(14, 0), pady=(8, 0))
+        ).pack(side="left", padx=(p(14), 0), pady=(p(8), 0))
 
         self._build_settings(main)
         self._build_actions(main)
@@ -122,7 +176,7 @@ class WallpaperApp:
         self._build_library(main)
 
         ttk.Separator(main, orient="horizontal").grid(
-            row=5, column=0, sticky="ew", pady=(8, 4)
+            row=5, column=0, sticky="ew", pady=(p(8), p(4))
         )
         ttk.Label(main, textvariable=self.status_var).grid(
             row=6, column=0, sticky="w"
@@ -130,27 +184,28 @@ class WallpaperApp:
         self._set_auto_controls_state()
 
     def _build_settings(self, parent: ttk.Frame) -> None:
-        frame = ttk.LabelFrame(parent, text=" 壁纸与间隔 ", padding=(12, 6))
+        p = self._px
+        frame = ttk.LabelFrame(parent, text=" 壁纸与间隔 ", padding=(p(12), p(6)))
         frame.grid(row=1, column=0, sticky="ew")
         frame.columnconfigure(1, weight=1)
 
         ttk.Label(frame, text="壁纸文件夹").grid(
-            row=0, column=0, sticky="w", padx=(0, 10), pady=3
+            row=0, column=0, sticky="w", padx=(0, p(10)), pady=p(3)
         )
         self.folder_entry = ttk.Entry(
             frame, textvariable=self.folder_var, state="readonly"
         )
-        self.folder_entry.grid(row=0, column=1, sticky="ew", pady=3)
+        self.folder_entry.grid(row=0, column=1, sticky="ew", pady=p(3))
         self.folder_button = ttk.Button(
             frame, text="选择文件夹…", command=self._choose_folder
         )
-        self.folder_button.grid(row=0, column=2, padx=(8, 0), pady=3)
+        self.folder_button.grid(row=0, column=2, padx=(p(8), 0), pady=p(3))
 
         ttk.Label(frame, text="切换间隔").grid(
-            row=1, column=0, sticky="w", padx=(0, 10), pady=3
+            row=1, column=0, sticky="w", padx=(0, p(10)), pady=p(3)
         )
         interval_line = ttk.Frame(frame)
-        interval_line.grid(row=1, column=1, sticky="w", pady=3)
+        interval_line.grid(row=1, column=1, sticky="w", pady=p(3))
         self.interval_entry = ttk.Entry(
             interval_line, textvariable=self.interval_var, width=12
         )
@@ -159,16 +214,17 @@ class WallpaperApp:
             interval_line,
             text="例如 30s、30m、2h；最长为一年",
             style="Muted.TLabel",
-        ).pack(side="left", padx=(10, 0))
+        ).pack(side="left", padx=(p(10), 0))
         self.save_button = ttk.Button(
             frame, text="保存设置", command=self._save_interval
         )
-        self.save_button.grid(row=1, column=2, padx=(8, 0), pady=3)
+        self.save_button.grid(row=1, column=2, padx=(p(8), 0), pady=p(3))
         self.interval_entry.bind("<Return>", lambda _event: self._save_interval())
 
     def _build_actions(self, parent: ttk.Frame) -> None:
+        p = self._px
         bar = ttk.Frame(parent)
-        bar.grid(row=2, column=0, sticky="ew", pady=(8, 0))
+        bar.grid(row=2, column=0, sticky="ew", pady=(p(8), 0))
         self.switch_button = ttk.Button(
             bar, text="立刻切换", command=self._switch_now
         )
@@ -176,27 +232,28 @@ class WallpaperApp:
         self.start_button = ttk.Button(
             bar, text="开始自动切换", command=self._start_auto
         )
-        self.start_button.pack(side="left", padx=(8, 0))
+        self.start_button.pack(side="left", padx=(p(8), 0))
         self.stop_button = ttk.Button(
             bar, text="停止", command=self._stop_auto, state="disabled"
         )
-        self.stop_button.pack(side="left", padx=(8, 0))
+        self.stop_button.pack(side="left", padx=(p(8), 0))
         ttk.Label(
             bar, textvariable=self.auto_status_var, style="Muted.TLabel"
         ).pack(side="right")
 
     def _build_filter(self, parent: ttk.Frame) -> None:
-        frame = ttk.LabelFrame(parent, text=" 按标签筛选 ", padding=(12, 6))
-        frame.grid(row=3, column=0, sticky="ew", pady=(8, 0))
+        p = self._px
+        frame = ttk.LabelFrame(parent, text=" 按标签筛选 ", padding=(p(12), p(6)))
+        frame.grid(row=3, column=0, sticky="ew", pady=(p(8), 0))
         frame.columnconfigure(1, weight=1)
 
         ttk.Label(frame, text="标签").grid(
-            row=0, column=0, sticky="w", padx=(0, 8), pady=2
+            row=0, column=0, sticky="w", padx=(0, p(8)), pady=p(2)
         )
         self.filter_entry = ttk.Entry(frame, textvariable=self.filter_var)
-        self.filter_entry.grid(row=0, column=1, sticky="ew", padx=(0, 10), pady=2)
+        self.filter_entry.grid(row=0, column=1, sticky="ew", padx=(0, p(10)), pady=p(2))
         ttk.Label(frame, text="匹配").grid(
-            row=0, column=2, sticky="w", padx=(0, 6), pady=2
+            row=0, column=2, sticky="w", padx=(0, p(6)), pady=p(2)
         )
         self.match_box = ttk.Combobox(
             frame,
@@ -205,30 +262,31 @@ class WallpaperApp:
             state="readonly",
             width=12,
         )
-        self.match_box.grid(row=0, column=3, padx=(0, 8), pady=2)
+        self.match_box.grid(row=0, column=3, padx=(0, p(8)), pady=p(2))
         self.filter_button = ttk.Button(
             frame, text="筛选", command=self._apply_filter
         )
-        self.filter_button.grid(row=0, column=4, padx=(0, 6), pady=2)
+        self.filter_button.grid(row=0, column=4, padx=(0, p(6)), pady=p(2))
         self.clear_filter_button = ttk.Button(
             frame, text="清除筛选", command=self._clear_filter
         )
-        self.clear_filter_button.grid(row=0, column=5, pady=2)
+        self.clear_filter_button.grid(row=0, column=5, pady=p(2))
         ttk.Label(
             frame,
             text='多个标签用空格或逗号分开；带空格的标签请写成 "蓝色 天空"。',
             style="Muted.TLabel",
-        ).grid(row=1, column=0, columnspan=6, sticky="w", pady=(4, 0))
+        ).grid(row=1, column=0, columnspan=6, sticky="w", pady=(p(4), 0))
         self.filter_entry.bind("<Return>", lambda _event: self._apply_filter())
 
     def _build_library(self, parent: ttk.Frame) -> None:
-        frame = ttk.LabelFrame(parent, text=" 壁纸列表 ", padding=(12, 6))
-        frame.grid(row=4, column=0, sticky="nsew", pady=(8, 0))
+        p = self._px
+        frame = ttk.LabelFrame(parent, text=" 壁纸列表 ", padding=(p(12), p(6)))
+        frame.grid(row=4, column=0, sticky="nsew", pady=(p(8), 0))
         frame.columnconfigure(0, weight=1)
         frame.rowconfigure(1, weight=1)
 
         ttk.Label(frame, textvariable=self.summary_var).grid(
-            row=0, column=0, sticky="w", pady=(0, 4)
+            row=0, column=0, sticky="w", pady=(0, p(4))
         )
         tree_box = ttk.Frame(frame)
         tree_box.grid(row=1, column=0, sticky="nsew")
@@ -245,9 +303,11 @@ class WallpaperApp:
         self.tree.heading("number", text="编号")
         self.tree.heading("image", text="图片（相对壁纸文件夹）")
         self.tree.heading("tags", text="标签")
-        self.tree.column("number", width=62, minwidth=54, stretch=False, anchor="center")
-        self.tree.column("image", width=430, minwidth=200, stretch=True)
-        self.tree.column("tags", width=280, minwidth=140, stretch=True)
+        self.tree.column(
+            "number", width=p(62), minwidth=p(54), stretch=False, anchor="center"
+        )
+        self.tree.column("image", width=p(430), minwidth=p(200), stretch=True)
+        self.tree.column("tags", width=p(280), minwidth=p(140), stretch=True)
         self.tree.grid(row=0, column=0, sticky="nsew")
         vertical = ttk.Scrollbar(
             tree_box, orient="vertical", command=self.tree.yview
@@ -264,21 +324,21 @@ class WallpaperApp:
 
         ttk.Label(
             frame, textvariable=self.hint_var, style="Muted.TLabel"
-        ).grid(row=2, column=0, sticky="w", pady=(6, 0))
+        ).grid(row=2, column=0, sticky="w", pady=(p(6), 0))
 
         tag_bar = ttk.Frame(frame)
-        tag_bar.grid(row=3, column=0, sticky="ew", pady=(8, 0))
-        ttk.Label(tag_bar, text="选中图片的标签").pack(side="left", padx=(0, 8))
+        tag_bar.grid(row=3, column=0, sticky="ew", pady=(p(8), 0))
+        ttk.Label(tag_bar, text="选中图片的标签").pack(side="left", padx=(0, p(8)))
         self.tag_entry = ttk.Entry(tag_bar, textvariable=self.tag_var, width=32)
         self.tag_entry.pack(side="left", fill="x", expand=True)
         self.add_tags_button = ttk.Button(
             tag_bar, text="添加标签", command=self._add_tags_to_selection
         )
-        self.add_tags_button.pack(side="left", padx=(8, 0))
+        self.add_tags_button.pack(side="left", padx=(p(8), 0))
         self.remove_tags_button = ttk.Button(
             tag_bar, text="删除标签", command=self._remove_tags_from_selection
         )
-        self.remove_tags_button.pack(side="left", padx=(6, 0))
+        self.remove_tags_button.pack(side="left", padx=(p(6), 0))
         self.tag_entry.bind(
             "<Return>", lambda _event: self._add_tags_to_selection()
         )
@@ -686,6 +746,7 @@ class WallpaperApp:
 
 
 def main() -> int:
+    enable_windows_dpi_awareness()
     try:
         root = tk.Tk()
     except tk.TclError as exc:

@@ -13,7 +13,7 @@
 
 ### 直接运行 EXE（无需安装 Python）
 
-直接双击项目目录里的 `dist\LightWallpaper.exe` 即可启动，也可以在 PowerShell 中运行：
+启动 `dist\LightWallpaper.exe` 即可。也可以在 PowerShell 中运行：
 
 ```powershell
 cd D:\DSH_workspace\wallpaper_tool
@@ -23,6 +23,12 @@ cd D:\DSH_workspace\wallpaper_tool
 这个 EXE 是单文件、无控制台窗口的桌面程序，内置了 Python 和 Tkinter。它和源码版共用 `%APPDATA%\WallpaperTool`，所以之前用命令行或源码版设置的壁纸目录、标签和轮换进度都会保留。`WALLPAPER_HOME` 仍可用于指定便携数据目录。
 
 EXE 没有做代码签名。自己打包生成的文件一般可以直接运行；如果从网络下载后被 Windows SmartScreen 拦下，需要先确认文件来源可信，再选择“更多信息 → 仍要运行”。
+
+**旧版报错与启动方式：** 单文件 EXE 会把运行库解压到应用自己的 `%USERPROFILE%\AppData\LocalLow\LightWallpaper\Runtime` 临时目录，首次启动会自动创建。新版已经修复了旧版在 DSH 工作区启动时弹出 `Could not create temporary directory!` 的问题，不需要手动创建目录，也不需要改 `%TEMP%` 或完整性级别。建议直接在文件资源管理器里双击 `dist\LightWallpaper.exe`。
+
+如果从 DSH 的受限终端直接运行仍看到这个报错，这是 DSH 沙箱不允许它启动的子进程在 `AppData\LocalLow` 下建目录，并不是 EXE 本身的问题；用文件资源管理器启动即可。旧版发布包没有包含这个修复，请使用 2026-12-27 之后重新生成的 EXE 或压缩包。
+
+桌面版在 Windows 上会自动声明高 DPI 感知，并按系统缩放比例（例如 150%）调整窗口尺寸、控件间距和列表行高，避免整张窗口被系统放大后发虚；字体由 Tk 按系统 DPI 自动渲染。
 
 ### 从源码运行
 
@@ -198,7 +204,7 @@ python wallpaper.py init "D:\新的壁纸目录" --interval 30m --force
 python -m unittest -v
 ```
 
-测试覆盖命令行核心和 Tkinter 窗口逻辑，使用假的壁纸设置函数，不会改动当前桌面壁纸。测试临时文件放在项目内的 `.test_tmp`，运行结束后自动清理。
+当前共 33 项测试，覆盖命令行核心和 Tkinter 窗口逻辑（包括高 DPI 缩放计算），使用假的壁纸设置函数，不会改动当前桌面壁纸。测试临时文件放在项目内的 `.test_tmp`，运行结束后自动清理。
 
 ## 打包成 EXE
 
@@ -209,7 +215,7 @@ cd D:\DSH_workspace\wallpaper_tool
 powershell -NoProfile -ExecutionPolicy Bypass -File .\build_exe.ps1
 ```
 
-脚本需要能访问 Python 包索引以下载 PyInstaller，过程中不会改动现有 Python 环境。重复打包会覆盖旧 EXE。`build/`、`dist/` 和 `.build-venv/` 是生成目录，已加入 `.gitignore`，不会提交到 Git 仓库；发布给同学时可以直接附带 `dist\LightWallpaper.exe`，或把它作为 GitHub Release 附件上传。数据仍保存在使用者的 `%APPDATA%\WallpaperTool`，不会写进程序目录。
+脚本需要能访问 Python 包索引以下载 PyInstaller，过程中不会改动现有 Python 环境。重复打包会覆盖旧 EXE，并生成使用 `%USERPROFILE%\AppData\LocalLow\LightWallpaper\Runtime` 作为解压目录的新单文件程序；该目录及其上级目录都不需要事先手动创建。`build/`、`dist/`、`.build-tmp/` 和 `.build-venv/` 是生成目录，已加入 `.gitignore`，不会提交到 Git 仓库；发布给同学时可以直接附带重新生成的 `dist\LightWallpaper.exe`，或把它作为 GitHub Release 附件上传。数据仍保存在使用者的 `%APPDATA%\WallpaperTool`，不会写进程序目录。
 
 ## 项目结构
 
@@ -221,7 +227,8 @@ wallpaper_tool/
 ├── test_wallpaper_gui.py  # 桌面窗口逻辑测试
 ├── build_exe.ps1      # 一键生成单文件 EXE
 ├── dist/
-│   └── LightWallpaper.exe  # 打包产物（不提交 Git）
+│   ├── LightWallpaper.exe  # 打包产物（不提交 Git）
+│   └── LightWallpaper-1.0.0.zip  # 给同学解压后运行的发布包（不提交 Git）
 ├── README.md
 ├── spec.md
 ├── 启动轻壁纸.bat

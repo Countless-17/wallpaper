@@ -86,6 +86,19 @@ class WallpaperGuiTests(unittest.TestCase):
         self.assertLessEqual(self.root.winfo_reqheight(), 700)
         self.assertGreaterEqual(self.root.minsize()[1], 700)
 
+    def test_dpi_scale_helpers(self) -> None:
+        self.assertEqual(gui.dpi_scale_for(96), 1.0)
+        self.assertAlmostEqual(gui.dpi_scale_for(120), 1.25)
+        self.assertAlmostEqual(gui.dpi_scale_for(144), 1.5)
+        self.assertEqual(gui.dpi_scale_for(0), 1.0)
+        self.assertEqual(gui.dpi_scale_for(float("nan")), 1.0)
+        self.assertEqual(gui.dpi_scale_for(1000), gui.MAX_UI_SCALE)
+        self.assertEqual(gui.scaled_pixels(27, 1.5), 40)
+        self.assertEqual(gui.scaled_pixels(1, 1.25), 1)
+        self.assertEqual(gui.scaled_pixels(0, 2.0), 0)
+        with mock.patch.object(gui.sys, "platform", "linux"):
+            self.assertFalse(gui.enable_windows_dpi_awareness())
+
     def test_filter_all_any_clear_and_original_numbers(self) -> None:
         self.app.filter_var.set("风景 夜景")
         self.app.match_var.set(gui.MATCH_LABELS["all"])

@@ -2,5 +2,6 @@ __pycache__/
 .test_tmp/
 *.pyc
 .build-venv/
+.build-tmp/
 build/
 dist/
