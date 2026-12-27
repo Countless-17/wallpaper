@@ -6,15 +6,21 @@ from __future__ import annotations
 import re
 import shlex
 import sys
+import time
 import tkinter as tk
+from collections.abc import Callable
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
+from tkinter import font as tkfont
 
+from ai_tags import suggest_tags as suggest_ai_tags
 from wallpaper import (
     DEFAULT_INTERVAL_SECONDS,
+    VERSION,
     Config,
     ToolError,
     WallpaperTool,
+    desktop_is_hidden,
     format_duration,
     parse_duration,
 )
@@ -24,6 +30,7 @@ MATCH_LABELS = {"all": "同时具备", "any": "具备任意一个"}
 LABEL_TO_MATCH = {label: value for value, label in MATCH_LABELS.items()}
 BASE_DPI = 96.0
 MAX_UI_SCALE = 4.0
+AUTO_POLL_INTERVAL_MS = 1000
 
 
 def enable_windows_dpi_awareness() -> bool:
@@ -95,12 +102,541 @@ def parse_tag_input(text: str) -> list[str]:
     return tags
 
 
+class WallpaperList(tk.Canvas):
+    """自绘壁纸列表：每行显示圆角标签块，文字可编辑，右侧 × 可删除。"""
+
+    def __init__(
+        self,
+        master: tk.Misc,
+        *,
+        px: Callable[[int], int],
+        on_select: Callable[[], None],
+        on_edit_tag: Callable[[str, str, str], bool],
+        on_delete_tag: Callable[[str, str], None],
+        can_edit: Callable[[], bool],
+        on_locked: Callable[[], None],
+    ) -> None:
+        super().__init__(
+            master,
+            background="#ffffff",
+            highlightthickness=1,
+            highlightbackground="#d7dee8",
+            highlightcolor="#2f6feb",
+            takefocus=True,
+            height=px(152),
+        )
+        self._px = px
+        self._on_select = on_select
+        self._on_edit_tag = on_edit_tag
+        self._on_delete_tag = on_delete_tag
+        self._can_edit = can_edit
+        self._on_locked = on_locked
+        self._entries: dict[str, dict[str, object]] = {}
+        self._order: list[str] = []
+        self._selected: str | None = None
+        self._row_boxes: dict[str, tuple[float, float]] = {}
+        self._chip_hits: list[dict[str, object]] = []
+        self._scroll_height = 1.0
+        self._header: tk.Canvas | None = None
+        self._editor: dict[str, object] | None = None
+        self._font = tkfont.Font(family="Microsoft YaHei UI", size=10)
+        self._bold_font = tkfont.Font(
+            family="Microsoft YaHei UI", size=10, weight="bold"
+        )
+        self._tag_font = tkfont.Font(family="Microsoft YaHei UI", size=9)
+        self.bind("<Configure>", lambda _event: self._redraw())
+        self.bind("<Button-1>", self._on_click)
+        self.bind("<MouseWheel>", self._on_mousewheel)
+        self.bind("<Up>", self._on_arrow)
+        self.bind("<Down>", self._on_arrow)
+
+    # 兼容原先 Treeview 的最小接口，列表和测试继续使用 get_children/selection/set。
+    def insert(
+        self,
+        parent: str,
+        index: str,
+        iid: str | None = None,
+        values: tuple[object, ...] = (),
+    ) -> str:
+        if parent != "" or index != "end":
+            raise ValueError("WallpaperList 只支持在列表末尾插入。")
+        if len(values) < 2:
+            raise ValueError("WallpaperList 需要编号和图片两列。")
+        number = str(values[0])
+        image = str(values[1])
+        raw_tags = values[2] if len(values) > 2 else []
+        if isinstance(raw_tags, str):
+            tags = (
+                []
+                if raw_tags in ("", "—")
+                else [part.strip() for part in raw_tags.split("、") if part.strip()]
+            )
+        else:
+            tags = [str(tag) for tag in raw_tags]
+        key = str(iid) if iid is not None else image
+        if key not in self._entries:
+            self._order.append(key)
+        self._entries[key] = {"number": number, "image": image, "tags": tags}
+        return key
+
+    def delete(self, *iids: str) -> None:
+        for raw_iid in iids:
+            iid = str(raw_iid)
+            self._entries.pop(iid, None)
+            if iid in self._order:
+                self._order.remove(iid)
+            if self._selected == iid:
+                self._selected = None
+            if self._editor is not None and self._editor["iid"] == iid:
+                self._cancel_edit()
+
+    def get_children(self) -> tuple[str, ...]:
+        return tuple(self._order)
+
+    def set(self, iid: str, column: str) -> str:
+        entry = self._entries.get(str(iid))
+        if entry is None:
+            return ""
+        if column == "number":
+            return str(entry["number"])
+        if column == "image":
+            return str(entry["image"])
+        if column == "tags":
+            tags = entry["tags"]
+            return "、".join(tags) if tags else "—"
+        return ""
+
+    def selection(self) -> tuple[str, ...]:
+        return (self._selected,) if self._selected in self._entries else ()
+
+    def selection_set(self, iid: str) -> None:
+        iid = str(iid)
+        if iid in self._entries:
+            self._selected = iid
+            self._redraw()
+
+    def see(self, iid: str) -> None:
+        box = self._row_boxes.get(str(iid))
+        if box is None:
+            return
+        view_height = max(self.winfo_height(), 1)
+        view_top = self.canvasy(0)
+        y1, y2 = box
+        if y1 < view_top:
+            top = y1
+        elif y2 > view_top + view_height:
+            top = y2 - view_height
+        else:
+            return
+        max_top = max(0.0, self._scroll_height - view_height)
+        self.yview_moveto(
+            min(max(top, 0.0), max_top) / max(self._scroll_height, 1.0)
+        )
+
+    def chips_for(self, iid: str) -> tuple[str, ...]:
+        entry = self._entries.get(str(iid))
+        return tuple(entry["tags"]) if entry is not None else ()
+
+    def attach_header(self, header: tk.Canvas) -> None:
+        self._header = header
+        header.bind("<Configure>", lambda _event: self._draw_header())
+        self._draw_header()
+
+    def redraw(self) -> None:
+        self._redraw()
+
+    # ---------- 绘制 ----------
+
+    def _column_geometry(
+        self, width: int
+    ) -> tuple[int, int, int, int, int]:
+        p = self._px
+        margin = p(8)
+        number_width = p(54)
+        image_width = max(p(210), min(p(360), int(width * 0.36)))
+        tag_x = margin + number_width + image_width + p(10)
+        tag_width = max(p(120), width - tag_x - p(14))
+        return margin, number_width, image_width, tag_x, tag_width
+
+    def _chip_width(self, tag: str, max_width: int) -> int:
+        p = self._px
+        full_width = self._tag_font.measure(tag) + p(8) + p(20) + p(6)
+        return max(p(48), min(max_width, full_width))
+
+    def _layout_chips(
+        self, tags: list[str], max_width: int
+    ) -> tuple[list[tuple[str, int, int, int]], int, int]:
+        p = self._px
+        chip_height = p(24)
+        gap_x = p(6)
+        gap_y = p(5)
+        placements: list[tuple[str, int, int, int]] = []
+        line = 0
+        x = 0
+        for tag in tags:
+            width = self._chip_width(tag, max_width)
+            if x > 0 and x + width > max_width:
+                x = 0
+                line += 1
+            placements.append((tag, x, line * (chip_height + gap_y), width))
+            x += width + gap_x
+        content_height = (
+            (line + 1) * chip_height + line * gap_y if placements else chip_height
+        )
+        return placements, content_height, chip_height
+
+    @staticmethod
+    def _fit_text(text: str, font: tkfont.Font, max_width: int) -> str:
+        if max_width <= 0:
+            return ""
+        if font.measure(text) <= max_width:
+            return text
+        low, high = 0, len(text)
+        while low < high:
+            middle = (low + high + 1) // 2
+            if font.measure(text[:middle] + "…") <= max_width:
+                low = middle
+            else:
+                high = middle - 1
+        return text[:low] + "…" if low else "…"
+
+    def _rounded_rectangle(
+        self,
+        x1: float,
+        y1: float,
+        x2: float,
+        y2: float,
+        radius: int,
+        **options: object,
+    ) -> int:
+        r = min(radius, (x2 - x1) / 2, (y2 - y1) / 2)
+        points = (
+            x1 + r, y1, x2 - r, y1, x2, y1, x2, y1 + r,
+            x2, y2 - r, x2, y2, x2 - r, y2, x1 + r, y2,
+            x1, y2, x1, y2 - r, x1, y1 + r, x1, y1,
+        )
+        return self.create_polygon(
+            points, smooth=True, splinesteps=16, **options
+        )
+
+    def _draw_header(self) -> None:
+        header = self._header
+        if header is None:
+            return
+        p = self._px
+        width = max(header.winfo_width(), self._px(620))
+        height = max(header.winfo_height(), self._px(30))
+        margin, number_width, image_width, tag_x, _tag_width = (
+            self._column_geometry(width)
+        )
+        header.delete("all")
+        header.create_rectangle(0, 0, width, height, fill="#eef2f7", outline="")
+        header.create_text(
+            margin + number_width / 2,
+            height / 2,
+            text="编号",
+            font=self._bold_font,
+            fill="#475569",
+        )
+        header.create_text(
+            margin + number_width + p(6),
+            height / 2,
+            text="图片（相对壁纸文件夹）",
+            anchor="w",
+            font=self._bold_font,
+            fill="#475569",
+        )
+        header.create_text(
+            tag_x,
+            height / 2,
+            text="标签（点击文字修改，点 × 删除）",
+            anchor="w",
+            font=self._bold_font,
+            fill="#475569",
+        )
+        header.create_line(margin, height - 1, width - margin, height - 1, fill="#cbd5e1")
+
+    def _redraw(self) -> None:
+        previous_top = max(0.0, self.canvasy(0))
+        self._cancel_edit()
+        tk.Canvas.delete(self, "all")
+        self._row_boxes.clear()
+        self._chip_hits.clear()
+        p = self._px
+        width = max(self.winfo_width(), self._px(620))
+        margin, number_width, image_width, tag_x, tag_width = (
+            self._column_geometry(width)
+        )
+        y = float(p(2))
+        for position, iid in enumerate(self._order):
+            entry = self._entries.get(iid)
+            if entry is None:
+                continue
+            tags = [str(tag) for tag in entry["tags"]]
+            placements, content_height, chip_height = self._layout_chips(
+                tags, tag_width
+            )
+            row_height = max(p(40), content_height + 2 * p(9))
+            y1, y2 = y, y + row_height
+            background = (
+                "#eaf2ff"
+                if iid == self._selected
+                else ("#ffffff" if position % 2 == 0 else "#f8fafc")
+            )
+            self.create_rectangle(
+                margin, y1, width - margin, y2, fill=background, outline=""
+            )
+            self.create_line(
+                margin, y2, width - margin, y2, fill="#e5e9f0"
+            )
+            self._row_boxes[iid] = (y1, y2)
+            middle = (y1 + y2) / 2
+            self.create_text(
+                margin + number_width / 2,
+                middle,
+                text=str(entry["number"]),
+                font=self._font,
+                fill="#334155",
+            )
+            image = str(entry["image"])
+            self.create_text(
+                margin + number_width + p(6),
+                middle,
+                text=self._fit_text(image, self._font, image_width - p(4)),
+                anchor="w",
+                font=self._font,
+                fill="#0f172a",
+            )
+            if not tags:
+                self.create_text(
+                    tag_x + p(4),
+                    middle,
+                    text="— 暂无标签",
+                    anchor="w",
+                    font=self._tag_font,
+                    fill="#94a3b8",
+                )
+            else:
+                chips_top = y1 + (row_height - content_height) / 2
+                for tag, dx, dy, chip_width in placements:
+                    x1 = tag_x + dx
+                    x2 = x1 + chip_width
+                    cy1 = chips_top + dy
+                    cy2 = cy1 + chip_height
+                    close_x = x2 - p(20)
+                    self._rounded_rectangle(
+                        x1,
+                        cy1,
+                        x2,
+                        cy2,
+                        p(12),
+                        fill="#eff6ff",
+                        outline="#9ec5fe",
+                        width=1,
+                    )
+                    text_max = max(p(12), close_x - p(2) - x1 - p(8))
+                    self.create_text(
+                        x1 + p(8),
+                        (cy1 + cy2) / 2,
+                        text=self._fit_text(tag, self._tag_font, text_max),
+                        anchor="w",
+                        font=self._tag_font,
+                        fill="#1d4ed8",
+                    )
+                    self.create_text(
+                        close_x + p(10),
+                        (cy1 + cy2) / 2,
+                        text="×",
+                        font=self._tag_font,
+                        fill="#64748b",
+                    )
+                    self._chip_hits.append(
+                        {
+                            "iid": iid,
+                            "image": image,
+                            "tag": tag,
+                            "x1": x1,
+                            "y1": cy1,
+                            "x2": x2,
+                            "y2": cy2,
+                            "close_x": close_x,
+                        }
+                    )
+            y = y2
+        self._scroll_height = max(y, float(self.winfo_height()), 1.0)
+        self.configure(scrollregion=(0, 0, width, self._scroll_height))
+        max_top = max(0.0, self._scroll_height - max(self.winfo_height(), 1))
+        self.yview_moveto(min(previous_top, max_top) / self._scroll_height)
+        self._draw_header()
+
+    # ---------- 交互 ----------
+
+    def _on_click(self, event: tk.Event) -> str:
+        self._cancel_edit()
+        for hit in reversed(self._chip_hits):
+            if (
+                float(hit["x1"]) <= event.x <= float(hit["x2"])
+                and float(hit["y1"]) <= event.y <= float(hit["y2"])
+            ):
+                iid = str(hit["iid"])
+                image = str(hit["image"])
+                tag = str(hit["tag"])
+                self._selected = iid
+                self._redraw()
+                self.focus_set()
+                self._on_select()
+                if not self._can_edit():
+                    self._on_locked()
+                    return "break"
+                if event.x >= float(hit["close_x"]):
+                    self._on_delete_tag(image, tag)
+                else:
+                    self._begin_edit(image, tag)
+                return "break"
+        for iid, (y1, y2) in self._row_boxes.items():
+            if y1 <= event.y < y2:
+                self._selected = iid
+                self._redraw()
+                self.focus_set()
+                self._on_select()
+                return "break"
+        return "break"
+
+    def _on_mousewheel(self, event: tk.Event) -> str:
+        if not self._order:
+            return "break"
+        self.yview_scroll(-3 if event.delta > 0 else 3, "units")
+        return "break"
+
+    def _on_arrow(self, event: tk.Event) -> str:
+        if not self._order:
+            return "break"
+        try:
+            index = self._order.index(self._selected) if self._selected else -1
+        except ValueError:
+            index = -1
+        if event.keysym == "Down":
+            index = 0 if index < 0 else min(len(self._order) - 1, index + 1)
+        else:
+            index = len(self._order) - 1 if index < 0 else max(0, index - 1)
+        self._selected = self._order[index]
+        self._redraw()
+        self.see(self._selected)
+        self.focus_set()
+        self._on_select()
+        return "break"
+
+    def _begin_edit(self, image: str, tag: str) -> None:
+        hit = next(
+            (
+                item
+                for item in self._chip_hits
+                if item["image"] == image and item["tag"] == tag
+            ),
+            None,
+        )
+        if hit is None:
+            return
+        p = self._px
+        width = max(p(130), min(int(hit["x2"]) - int(hit["x1"]), p(260)))
+        entry = tk.Entry(
+            self,
+            font=self._tag_font,
+            relief="solid",
+            borderwidth=1,
+            highlightthickness=0,
+            background="#ffffff",
+            foreground="#1e3a8a",
+        )
+        entry.insert(0, tag)
+        entry.select_range(0, "end")
+        window = self.create_window(
+            int(hit["x1"]),
+            int(hit["y1"]),
+            anchor="nw",
+            window=entry,
+            width=width,
+            height=max(p(20), int(hit["y2"]) - int(hit["y1"]) - p(2)),
+        )
+        entry.bind("<Return>", self._commit_edit)
+        entry.bind("<Escape>", self._escape_edit)
+        self._editor = {
+            "iid": hit["iid"],
+            "image": image,
+            "tag": tag,
+            "entry": entry,
+            "window": window,
+        }
+        entry.focus_set()
+
+    def _commit_edit(self, _event: tk.Event | None = None) -> str:
+        editor = self._editor
+        if editor is None:
+            return "break"
+        entry = editor["entry"]
+        new_tag = entry.get()
+        if new_tag == editor["tag"]:
+            self._cancel_edit(focus=True)
+            return "break"
+        if self._on_edit_tag(str(editor["image"]), str(editor["tag"]), new_tag):
+            if self._editor is editor:
+                self._cancel_edit(focus=True)
+        else:
+            entry.focus_set()
+        return "break"
+
+    def _escape_edit(self, _event: tk.Event | None = None) -> str:
+        self._cancel_edit(focus=True)
+        return "break"
+
+    def _cancel_edit(self, *, focus: bool = False) -> None:
+        editor = self._editor
+        if editor is None:
+            return
+        self._editor = None
+        entry = editor["entry"]
+        try:
+            tk.Canvas.delete(self, editor["window"])
+        except tk.TclError:
+            pass
+        try:
+            entry.destroy()
+        except tk.TclError:
+            pass
+        if focus:
+            try:
+                self.focus_set()
+            except tk.TclError:
+                pass
+
+
 class WallpaperApp:
     """主窗口。只做界面编排，扫描、标签与切换规则全部复用 wallpaper.py。"""
 
-    def __init__(self, root: tk.Tk, *, tool: WallpaperTool | None = None):
+    def __init__(
+        self,
+        root: tk.Tk,
+        *,
+        tool: WallpaperTool | None = None,
+        auto_clock: Callable[[], float] | None = None,
+        desktop_hidden: Callable[[], bool] | None = None,
+        tag_suggester: Callable[[str, list[str]], list[str]] | None = None,
+        confirm_ai_tags: Callable[[str, list[str]], list[str] | None] | None = None,
+    ):
         self.root = root
         self.tool = tool if tool is not None else WallpaperTool()
+        self._auto_clock = auto_clock if auto_clock is not None else time.monotonic
+        self._desktop_hidden = (
+            desktop_hidden if desktop_hidden is not None else desktop_is_hidden
+        )
+        self._tag_suggester = (
+            tag_suggester if tag_suggester is not None else suggest_ai_tags
+        )
+        self._confirm_ai_tags = (
+            confirm_ai_tags
+            if confirm_ai_tags is not None
+            else self._confirm_ai_tags_dialog
+        )
         self._saved_config: Config | None = None
         self._filter_tags: list[str] = []
         self._filter_match = "all"
@@ -114,6 +650,9 @@ class WallpaperApp:
         self._auto_interval = 0
         self._auto_tags: list[str] = []
         self._auto_match = "all"
+        self._auto_remaining = 0.0
+        self._auto_last_check = 0.0
+        self._auto_paused = False
         self._ui_scale = dpi_scale_for(float(root.winfo_fpixels("1i")))
 
         self.folder_var = tk.StringVar()
@@ -142,7 +681,7 @@ class WallpaperApp:
         return scaled_pixels(value, self._ui_scale)
 
     def _build_style(self) -> None:
-        self.root.title("轻壁纸")
+        self.root.title(f"轻壁纸 v{VERSION}")
         self.root.geometry(f"{self._px(960)}x{self._px(700)}")
         self.root.minsize(self._px(840), self._px(610))
         style = ttk.Style(self.root)
@@ -151,8 +690,6 @@ class WallpaperApp:
         style.configure(".", font=("Microsoft YaHei UI", 10))
         style.configure("Title.TLabel", font=("Microsoft YaHei UI", 20, "bold"))
         style.configure("Muted.TLabel", foreground="#666666")
-        style.configure("Treeview", rowheight=self._px(27))
-        style.configure("Treeview.Heading", font=("Microsoft YaHei UI", 10, "bold"))
 
     def _build_ui(self) -> None:
         p = self._px
@@ -291,36 +828,33 @@ class WallpaperApp:
         tree_box = ttk.Frame(frame)
         tree_box.grid(row=1, column=0, sticky="nsew")
         tree_box.columnconfigure(0, weight=1)
-        tree_box.rowconfigure(0, weight=1)
+        tree_box.rowconfigure(1, weight=1)
 
-        self.tree = ttk.Treeview(
+        self.list_header = tk.Canvas(
             tree_box,
-            columns=("number", "image", "tags"),
-            show="headings",
-            selectmode="browse",
-            height=6,
+            height=p(30),
+            highlightthickness=0,
+            background="#eef2f7",
         )
-        self.tree.heading("number", text="编号")
-        self.tree.heading("image", text="图片（相对壁纸文件夹）")
-        self.tree.heading("tags", text="标签")
-        self.tree.column(
-            "number", width=p(62), minwidth=p(54), stretch=False, anchor="center"
+        self.list_header.grid(row=0, column=0, sticky="ew")
+        self.tree = WallpaperList(
+            tree_box,
+            px=self._px,
+            on_select=self._on_tree_select,
+            on_edit_tag=self._edit_tag_chip,
+            on_delete_tag=self._delete_tag_chip,
+            can_edit=lambda: not self._auto_running,
+            on_locked=lambda: self._set_status(
+                "自动切换中，停止后可编辑或删除标签。"
+            ),
         )
-        self.tree.column("image", width=p(430), minwidth=p(200), stretch=True)
-        self.tree.column("tags", width=p(280), minwidth=p(140), stretch=True)
-        self.tree.grid(row=0, column=0, sticky="nsew")
+        self.tree.grid(row=1, column=0, sticky="nsew")
         vertical = ttk.Scrollbar(
             tree_box, orient="vertical", command=self.tree.yview
         )
-        vertical.grid(row=0, column=1, sticky="ns")
-        horizontal = ttk.Scrollbar(
-            tree_box, orient="horizontal", command=self.tree.xview
-        )
-        horizontal.grid(row=1, column=0, sticky="ew")
-        self.tree.configure(
-            yscrollcommand=vertical.set, xscrollcommand=horizontal.set
-        )
-        self.tree.bind("<<TreeviewSelect>>", self._on_tree_select)
+        vertical.grid(row=1, column=1, sticky="ns")
+        self.tree.configure(yscrollcommand=vertical.set)
+        self.tree.attach_header(self.list_header)
 
         ttk.Label(
             frame, textvariable=self.hint_var, style="Muted.TLabel"
@@ -335,10 +869,10 @@ class WallpaperApp:
             tag_bar, text="添加标签", command=self._add_tags_to_selection
         )
         self.add_tags_button.pack(side="left", padx=(p(8), 0))
-        self.remove_tags_button = ttk.Button(
-            tag_bar, text="删除标签", command=self._remove_tags_from_selection
+        self.ai_tags_button = ttk.Button(
+            tag_bar, text="AI 建议标签", command=self._suggest_tags_for_selection
         )
-        self.remove_tags_button.pack(side="left", padx=(p(6), 0))
+        self.ai_tags_button.pack(side="left", padx=(p(6), 0))
         self.tag_entry.bind(
             "<Return>", lambda _event: self._add_tags_to_selection()
         )
@@ -410,11 +944,14 @@ class WallpaperApp:
                 "",
                 "end",
                 iid=iid,
-                values=(index, image, "、".join(tags) if tags else "—"),
+                values=(index, image, list(tags)),
             )
             self._iid_by_image[image] = iid
             self._image_by_iid[iid] = image
 
+        self.tree.redraw()
+        # scrollregion 要在 redraw 后才有完整高度，此时再归零才可靠。
+        self.tree.yview_moveto(0.0)
         restored = [
             self._iid_by_image[image]
             for image in selected
@@ -429,7 +966,9 @@ class WallpaperApp:
         else:
             self.summary_var.set(f"共 {total} 张图片")
         if entries:
-            self.hint_var.set("")
+            self.hint_var.set(
+                "点击标签文字即可修改，按 Enter 保存、Esc 取消；点击 × 直接删除该标签。"
+            )
         elif total == 0:
             self.hint_var.set(
                 "这个文件夹里还没有 JPG/JPEG/PNG/BMP 图片，可以放入图片后重新选择文件夹。"
@@ -443,10 +982,14 @@ class WallpaperApp:
     def _update_tag_buttons(self) -> None:
         enabled = not self._auto_running and bool(self.tree.selection())
         state = "normal" if enabled else "disabled"
-        for widget in (self.tag_entry, self.add_tags_button, self.remove_tags_button):
+        for widget in (
+            self.tag_entry,
+            self.add_tags_button,
+            self.ai_tags_button,
+        ):
             widget.configure(state=state)
 
-    def _on_tree_select(self, _event: tk.Event) -> None:
+    def _on_tree_select(self, _event: tk.Event | None = None) -> None:
         self._update_tag_buttons()
 
     # ---------- 设置与筛选 ----------
@@ -595,28 +1138,124 @@ class WallpaperApp:
             message = f"{image} 已经具有这些标签，没有重复添加。"
         self._set_status(message)
 
-    def _remove_tags_from_selection(self) -> None:
+    def _edit_tag_chip(self, image: str, old_tag: str, new_tag: str) -> bool:
+        """保存圆角标签块的原地编辑；失败时保留输入框和旧标签。"""
+        if self._auto_running:
+            self._set_status("自动切换中，停止后可编辑或删除标签。")
+            return False
+        try:
+            image, old_tag, new_tag = self.tool.edit_tag(image, old_tag, new_tag)
+        except ToolError as exc:
+            self._show_error(str(exc))
+            return False
+        self._refresh_view()
+        if old_tag == new_tag:
+            self._set_status(f"{image} 的标签没有变化。")
+        else:
+            self._set_status(
+                f"已把 {image} 的标签“{old_tag}”改为“{new_tag}”。"
+            )
+        return True
+
+    def _delete_tag_chip(self, image: str, tag: str) -> None:
+        """删除圆角标签块所代表的那一个标签。"""
+        if self._auto_running:
+            self._set_status("自动切换中，停止后可编辑或删除标签。")
+            return
+        try:
+            image, removed, _missing = self.tool.remove_tags(image, [tag])
+        except ToolError as exc:
+            self._show_error(str(exc))
+            return
+        self._refresh_view()
+        if removed:
+            self._set_status(f"已从 {image} 删除标签：{tag}。")
+        else:
+            self._set_status(f"{image} 没有标签“{tag}”。")
+
+    def _suggest_tags_for_selection(self) -> None:
         image = self._selected_image()
         if image is None:
             self._show_error("请先在列表中选中一张图片。")
             return
-        tags = self._tag_field()
-        if tags is None:
+        current = next(
+            (
+                tags
+                for _index, name, tags in self._displayed_entries
+                if name == image
+            ),
+            [],
+        )
+        self._set_status("正在请求 AI 标签建议…")
+        self.root.update_idletasks()
+        try:
+            suggestions = self._tag_suggester(image, list(current))
+        except ToolError as exc:
+            self._show_error(f"AI 建议暂不可用：{exc}")
+            return
+        if not suggestions:
+            self._set_status("AI 没有给出可用的新标签，未修改标签。")
+            return
+
+        chosen = self._confirm_ai_tags(image, list(suggestions))
+        if chosen is None:
+            self._set_status("已取消 AI 标签建议，未修改标签。")
+            return
+        tags = [tag for tag in suggestions if tag in chosen]
+        if not tags:
+            self._set_status("未选择任何 AI 建议标签，未修改标签。")
             return
         try:
-            image, removed, missing = self.tool.remove_tags(image, tags)
+            image, added, skipped = self.tool.add_tags(image, tags)
         except ToolError as exc:
             self._show_error(str(exc))
             return
-        self.tag_var.set("")
         self._refresh_view()
-        if removed:
-            message = f"已从 {image} 删除标签：{'、'.join(removed)}。"
-            if missing:
-                message += f" 本来就不存在：{'、'.join(missing)}。"
+        if added:
+            message = f"已为 {image} 添加 AI 建议标签：{'、'.join(added)}。"
+            if skipped:
+                message += f" 已存在并忽略：{'、'.join(skipped)}。"
         else:
-            message = f"{image} 没有这些标签：{'、'.join(missing)}。"
+            message = f"{image} 已经具有这些标签，没有重复添加。"
         self._set_status(message)
+
+    def _confirm_ai_tags_dialog(self, image: str, tags: list[str]) -> list[str] | None:
+        dialog = tk.Toplevel(self.root)
+        dialog.title("AI 标签建议")
+        dialog.transient(self.root)
+        dialog.resizable(False, False)
+        body = ttk.Frame(dialog, padding=self._px(14))
+        body.pack(fill="both", expand=True)
+        ttk.Label(
+            body,
+            text=f"为“{image}”选择要添加的标签（确认后才会写入）：",
+            wraplength=self._px(360),
+        ).pack(anchor="w", pady=(0, self._px(8)))
+        choices: list[tuple[str, tk.BooleanVar]] = []
+        for tag in tags:
+            selected = tk.BooleanVar(value=True)
+            ttk.Checkbutton(body, text=tag, variable=selected).pack(
+                anchor="w", pady=self._px(3)
+            )
+            choices.append((tag, selected))
+        chosen: list[str] | None = None
+        buttons = ttk.Frame(body)
+        buttons.pack(anchor="e", pady=(self._px(10), 0))
+
+        def confirm() -> None:
+            nonlocal chosen
+            chosen = [tag for tag, selected in choices if selected.get()]
+            dialog.destroy()
+
+        ttk.Button(buttons, text="确认添加", command=confirm).pack(side="left")
+        ttk.Button(buttons, text="取消", command=dialog.destroy).pack(
+            side="left", padx=(self._px(8), 0)
+        )
+        dialog.protocol("WM_DELETE_WINDOW", dialog.destroy)
+        dialog.grab_set()
+        dialog.focus_set()
+        self.root.wait_window(dialog)
+        return chosen
 
     # ---------- 切换与定时 ----------
 
@@ -687,25 +1326,53 @@ class WallpaperApp:
         self._auto_interval = self._saved_config.interval_seconds
         self._auto_tags = list(self._filter_tags)
         self._auto_match = self._filter_match
+        self._auto_remaining = float(self._auto_interval)
+        self._auto_last_check = self._auto_clock()
+        self._auto_paused = not self._desktop_hidden_now()
         self._set_auto_controls_state()
-        self.auto_status_var.set(
-            f"自动切换中：每 {format_duration(self._auto_interval)} 一次"
-        )
-        self._set_status(
-            f"自动切换已开始，{format_duration(self._auto_interval)}后进行第一次切换。"
-        )
+        self.auto_status_var.set(self._auto_status_text())
+        if self._auto_paused:
+            self._set_status(
+                "自动切换已开始；当前能看到桌面，计时暂停。"
+                "切到最大化或全屏窗口后继续。"
+            )
+        else:
+            self._set_status(
+                f"自动切换已开始，{format_duration(self._auto_interval)}后进行第一次切换。"
+            )
         self._schedule_auto()
+
+    def _desktop_hidden_now(self) -> bool:
+        """检测失败时按“桌面可见”处理，避免在用户眼前突然换壁纸。"""
+        try:
+            return bool(self._desktop_hidden())
+        except Exception:
+            return False
+
+    def _auto_status_text(self) -> str:
+        if self._auto_paused:
+            return "自动切换中 · 桌面可见，计时暂停"
+        return f"自动切换中 · 每 {format_duration(self._auto_interval)} 一次"
+
+    def _next_auto_delay_ms(self) -> int:
+        if self._auto_paused:
+            return AUTO_POLL_INTERVAL_MS
+        return max(
+            1,
+            min(AUTO_POLL_INTERVAL_MS, int(self._auto_remaining * 1000)),
+        )
 
     def _schedule_auto(self) -> None:
         if not self._auto_running:
             return
         try:
             self._auto_after_id = self.root.after(
-                self._auto_interval * 1000, self._auto_tick
+                self._next_auto_delay_ms(), self._auto_tick
             )
         except tk.TclError:
             self._auto_running = False
             self._auto_after_id = None
+            self._auto_paused = False
             self.auto_status_var.set("自动切换未启动")
             self._set_auto_controls_state()
             self._set_status("窗口不可用，自动切换未启动。")
@@ -714,7 +1381,46 @@ class WallpaperApp:
         self._auto_after_id = None
         if not self._auto_running:
             return
-        self._perform_switch(self._auto_tags, self._auto_match, automatic=True)
+        now = self._auto_clock()
+        elapsed = max(0.0, now - self._auto_last_check)
+        self._auto_last_check = now
+        hidden = self._desktop_hidden_now()
+        was_paused = self._auto_paused
+
+        if not hidden:
+            if not was_paused:
+                self._auto_paused = True
+                self.auto_status_var.set(self._auto_status_text())
+                self._set_status(
+                    "检测到桌面可见，自动切换计时已暂停；"
+                    "切到最大化或全屏窗口后继续。"
+                )
+            self._schedule_auto()
+            return
+
+        if was_paused:
+            # 暂停期间的时间不计入倒计时；从确认桌面被遮住的这一刻继续。
+            self._auto_paused = False
+            self.auto_status_var.set(self._auto_status_text())
+            self._set_status("桌面已被遮住，自动切换计时继续。")
+        else:
+            self._auto_remaining = max(0.0, self._auto_remaining - elapsed)
+
+        if self._auto_remaining <= 0.0:
+            # 到点切换前再确认一次，避免用户恰好切回桌面时看到壁纸突变。
+            if not self._desktop_hidden_now():
+                self._auto_paused = True
+                self.auto_status_var.set(self._auto_status_text())
+                self._set_status(
+                    "检测到桌面可见，自动切换计时已暂停；"
+                    "切到最大化或全屏窗口后继续。"
+                )
+                self._schedule_auto()
+                return
+            self._perform_switch(self._auto_tags, self._auto_match, automatic=True)
+            self._auto_remaining = float(self._auto_interval)
+            self._auto_last_check = self._auto_clock()
+
         if self._auto_running:
             self._schedule_auto()
 
@@ -722,6 +1428,8 @@ class WallpaperApp:
         if not self._auto_running:
             return
         self._auto_running = False
+        self._auto_paused = False
+        self._auto_remaining = 0.0
         after_id = self._auto_after_id
         self._auto_after_id = None
         if after_id is not None:
@@ -735,6 +1443,7 @@ class WallpaperApp:
 
     def close(self) -> None:
         self._auto_running = False
+        self._auto_paused = False
         after_id = self._auto_after_id
         self._auto_after_id = None
         if after_id is not None:

@@ -1,14 +1,18 @@
 from __future__ import annotations
 
+import json
 import shutil
 import tkinter as tk
 import unittest
 from pathlib import Path
+from tkinter import ttk
+from types import SimpleNamespace
 from unittest import mock
 from uuid import uuid4
 
 import wallpaper as wp
 import wallpaper_gui as gui
+import ai_tags as ai
 
 
 TEST_TMP_ROOT = Path(__file__).resolve().parent / ".test_tmp"
@@ -46,7 +50,14 @@ class WallpaperGuiTests(unittest.TestCase):
             self.skipTest(f"当前环境无法启动 Tkinter：{exc}")
         self.root.withdraw()
         self.addCleanup(self._destroy_root)
-        self.app = gui.WallpaperApp(self.root, tool=self.tool)
+        self.auto_now = [0.0]
+        self.desktop_hidden = [True]
+        self.app = gui.WallpaperApp(
+            self.root,
+            tool=self.tool,
+            auto_clock=lambda: self.auto_now[0],
+            desktop_hidden=lambda: self.desktop_hidden[0],
+        )
 
     def _destroy_root(self) -> None:
         try:
@@ -61,7 +72,7 @@ class WallpaperGuiTests(unittest.TestCase):
         ]
 
     def test_loads_saved_settings_and_lists_library(self) -> None:
-        self.assertEqual(self.root.title(), "轻壁纸")
+        self.assertEqual(self.root.title(), "轻壁纸 v1.2.0")
         self.assertEqual(self.app.folder_var.get(), str(self.wallpaper_dir.resolve()))
         self.assertEqual(self.app.interval_var.get(), "30m")
         self.assertEqual(
@@ -70,15 +81,20 @@ class WallpaperGuiTests(unittest.TestCase):
         self.assertEqual(self.app.tree.set("1", "number"), "1")
         self.assertEqual(self.app.tree.set("1", "image"), "a.jpg")
         self.assertEqual(self.app.tree.set("1", "tags"), "风景、蓝色")
+        self.assertEqual(self.app.tree.chips_for("1"), ("风景", "蓝色"))
+        self.assertEqual(self.app.tree.chips_for("3"), ("夜景",))
         self.assertEqual(self.app.summary_var.get(), "共 3 张图片")
         self.assertEqual(self.app.auto_status_var.get(), "自动切换未启动")
         self.assertEqual(str(self.app.add_tags_button["state"]), "disabled")
-        self.assertEqual(str(self.app.remove_tags_button["state"]), "disabled")
+        self.assertEqual(str(self.app.ai_tags_button["state"]), "disabled")
+        self.assertFalse(hasattr(self.app, "remove_tags_button"))
 
         self.app.tree.selection_set("1")
         self.app._on_tree_select(None)
         self.assertEqual(str(self.app.add_tags_button["state"]), "normal")
-        self.assertEqual(str(self.app.remove_tags_button["state"]), "normal")
+        self.assertEqual(str(self.app.ai_tags_button["state"]), "normal")
+        self.root.update_idletasks()
+        self.assertEqual(self.app.tree.yview()[0], 0.0)
 
     def test_default_window_has_enough_room_for_its_sections(self) -> None:
         self.root.update_idletasks()
@@ -136,7 +152,7 @@ class WallpaperGuiTests(unittest.TestCase):
         with self.assertRaisesRegex(wp.ToolError, "引号"):
             gui.parse_tag_input('"没有闭合')
 
-    def test_add_and_remove_tags_for_selected_image(self) -> None:
+    def test_add_edit_and_remove_tags_for_selected_image(self) -> None:
         self.app.tree.selection_set("1")
         self.app._on_tree_select(None)
 
@@ -153,25 +169,106 @@ class WallpaperGuiTests(unittest.TestCase):
         self.app._add_tags_to_selection()
         self.assertIn("蓝色 天空", self.tool.load_tags()["a.jpg"])
 
-        self.app.tag_var.set("清爽、夜景")
-        self.app._remove_tags_from_selection()
+        self.app._delete_tag_chip("a.jpg", "清爽")
+        self.app._delete_tag_chip("a.jpg", "夜景")
         self.assertEqual(
             self.tool.load_tags()["a.jpg"], ["风景", "蓝色", "蓝色 天空"]
         )
         self.assertIn("删除标签", self.app.status_var.get())
         self.assertEqual(self.app.tree.selection(), ("1",))
 
-        self.app.tag_var.set("不存在")
-        self.app._remove_tags_from_selection()
+        self.app._delete_tag_chip("a.jpg", "不存在")
         self.assertEqual(
             self.tool.load_tags()["a.jpg"], ["风景", "蓝色", "蓝色 天空"]
         )
-        self.assertIn("没有这些标签", self.app.status_var.get())
+        self.assertIn("没有标签", self.app.status_var.get())
 
-        self.app.tag_var.set("蓝色 蓝色")
-        self.app._remove_tags_from_selection()
-        self.assertNotIn("蓝色", self.tool.load_tags()["a.jpg"])
-        self.assertIn("蓝色 天空", self.tool.load_tags()["a.jpg"])
+        self.assertTrue(self.app._edit_tag_chip("a.jpg", "风景", "山景"))
+        self.assertEqual(
+            self.tool.load_tags()["a.jpg"], ["山景", "蓝色", "蓝色 天空"]
+        )
+        self.assertEqual(self.app.tree.chips_for("1"), ("山景", "蓝色", "蓝色 天空"))
+        self.assertIn("改为", self.app.status_var.get())
+
+        with mock.patch.object(gui.messagebox, "showerror") as show_error:
+            self.assertFalse(self.app._edit_tag_chip("a.jpg", "蓝色", "山景"))
+            self.assertIn("已经有标签", show_error.call_args.args[1])
+            self.assertFalse(self.app._edit_tag_chip("a.jpg", "不存在", "冬季"))
+            self.assertIn("没有标签", show_error.call_args.args[1])
+            self.assertFalse(self.app._edit_tag_chip("a.jpg", "山景", "  "))
+            self.assertIn("不能为空", show_error.call_args.args[1])
+        self.assertEqual(
+            self.tool.load_tags()["a.jpg"], ["山景", "蓝色", "蓝色 天空"]
+        )
+
+        self.assertTrue(self.app._edit_tag_chip("a.jpg", "蓝色", " 蓝色 "))
+        self.assertIn("没有变化", self.app.status_var.get())
+        self.assertEqual(
+            self.tool.load_tags()["a.jpg"], ["山景", "蓝色", "蓝色 天空"]
+        )
+
+    def test_tag_chip_click_edits_and_deletes_only_that_tag(self) -> None:
+        self.root.update_idletasks()
+        tree = self.app.tree
+        tree.redraw()
+
+        def hit(tag: str) -> dict[str, object]:
+            return next(
+                item
+                for item in tree._chip_hits
+                if item["image"] == "a.jpg" and item["tag"] == tag
+            )
+
+        chip = hit("蓝色")
+        tree._on_click(
+            SimpleNamespace(
+                x=float(chip["x1"]) + 5, y=float(chip["y1"]) + 5
+            )
+        )
+        self.assertEqual(tree.selection(), ("1",))
+        self.assertIsNotNone(tree._editor)
+        entry = tree._editor["entry"]
+        entry.delete(0, "end")
+        entry.insert(0, "海蓝")
+        tree._commit_edit()
+        self.assertIsNone(tree._editor)
+        self.assertEqual(self.tool.load_tags()["a.jpg"], ["风景", "海蓝"])
+        self.assertEqual(tree.chips_for("1"), ("风景", "海蓝"))
+
+        chip = hit("风景")
+        tree._on_click(
+            SimpleNamespace(
+                x=float(chip["close_x"]) + 5, y=float(chip["y1"]) + 5
+            )
+        )
+        self.assertIsNone(tree._editor)
+        self.assertEqual(self.tool.load_tags()["a.jpg"], ["海蓝"])
+        self.assertEqual(tree.chips_for("1"), ("海蓝",))
+
+    def test_tag_chips_are_locked_while_auto_is_running(self) -> None:
+        scheduled, _cancelled = self._install_fake_timer()
+        self.app.interval_var.set("1s")
+        self.app._start_auto()
+        self.root.update_idletasks()
+        tree = self.app.tree
+        tree.redraw()
+        chip = next(
+            item
+            for item in tree._chip_hits
+            if item["image"] == "a.jpg" and item["tag"] == "风景"
+        )
+        tree._on_click(
+            SimpleNamespace(
+                x=float(chip["x1"]) + 5, y=float(chip["y1"]) + 5
+            )
+        )
+        self.assertIsNone(tree._editor)
+        self.assertIn("自动切换中，停止后", self.app.status_var.get())
+        self.assertEqual(self.tool.load_tags()["a.jpg"], ["风景", "蓝色"])
+        self.assertFalse(self.app._edit_tag_chip("a.jpg", "风景", "山景"))
+        self.app._delete_tag_chip("a.jpg", "风景")
+        self.assertEqual(self.tool.load_tags()["a.jpg"], ["风景", "蓝色"])
+        self.app._stop_auto()
 
     def test_choose_folder_cancel_keeps_data_and_confirm_clears_data(self) -> None:
         other = self.tmp / "other"
@@ -269,6 +366,7 @@ class WallpaperGuiTests(unittest.TestCase):
         self.assertEqual(self.app._auto_match, "any")
         self.assertIn("自动切换中", self.app.auto_status_var.get())
 
+        self.auto_now[0] += 1.0
         scheduled[0][1]()
         self.assertEqual(self.calls, [self.wallpaper_dir / "b.png"])
         self.assertEqual(self.tool.load_state()["last_wallpaper"], "b.png")
@@ -280,6 +378,7 @@ class WallpaperGuiTests(unittest.TestCase):
 
         with mock.patch.object(gui.messagebox, "showerror") as show_error:
             self.tool._setter = mock.Mock(side_effect=wp.ToolError("模拟坏图"))
+            self.auto_now[0] += 1.0
             scheduled[1][1]()
             show_error.assert_not_called()
         self.assertTrue(self.app._auto_running)
@@ -296,6 +395,100 @@ class WallpaperGuiTests(unittest.TestCase):
         self.assertEqual(str(self.app.match_box["state"]), "readonly")
         self.assertEqual(str(self.app.switch_button["state"]), "normal")
         self.assertIn("已停止", self.app.status_var.get())
+
+    def test_auto_pauses_while_desktop_visible_and_preserves_countdown(self) -> None:
+        scheduled, _cancelled = self._install_fake_timer()
+        self.app.interval_var.set("3s")
+        self.desktop_hidden[0] = False
+
+        def fire(delta: float) -> None:
+            self.auto_now[0] += delta
+            scheduled[-1][1]()
+
+        self.app._start_auto()
+        self.assertTrue(self.app._auto_paused)
+        self.assertEqual(scheduled[-1][0], 1000)
+        self.assertIn("计时暂停", self.app.auto_status_var.get())
+        self.assertIn("当前能看到桌面", self.app.status_var.get())
+        self.assertEqual(self.calls, [])
+
+        # 桌面一直可见时，时间流逝不消耗剩余间隔，也不会触发切换。
+        fire(10.0)
+        self.assertTrue(self.app._auto_paused)
+        self.assertEqual(self.calls, [])
+        self.assertEqual(self.app._auto_remaining, 3.0)
+        self.assertEqual(len(scheduled), 2)
+
+        self.desktop_hidden[0] = True
+        fire(1.0)
+        self.assertFalse(self.app._auto_paused)
+        self.assertEqual(self.calls, [])
+        self.assertEqual(self.app._auto_remaining, 3.0)
+        self.assertIn("计时继续", self.app.status_var.get())
+
+        fire(1.0)
+        self.assertAlmostEqual(self.app._auto_remaining, 2.0)
+        fire(1.0)
+        self.assertAlmostEqual(self.app._auto_remaining, 1.0)
+
+        # 用户在倒计时中途回到可见桌面：保留剩余 1 秒，不切换。
+        self.desktop_hidden[0] = False
+        fire(1.0)
+        self.assertTrue(self.app._auto_paused)
+        self.assertEqual(self.calls, [])
+        self.assertAlmostEqual(self.app._auto_remaining, 1.0)
+        fire(20.0)
+        self.assertEqual(self.calls, [])
+        self.assertAlmostEqual(self.app._auto_remaining, 1.0)
+
+        # 再次遮住桌面后从剩余时间继续（恢复时所在的第一次轮询不扣时间）。
+        self.desktop_hidden[0] = True
+        fire(1.0)
+        self.assertFalse(self.app._auto_paused)
+        self.assertAlmostEqual(self.app._auto_remaining, 1.0)
+        self.assertEqual(self.calls, [])
+        fire(0.9)
+        self.assertEqual(self.calls, [])
+        self.assertEqual(scheduled[-1][0], 100)
+        self.assertAlmostEqual(self.app._auto_remaining, 0.1)
+        fire(0.1)
+        self.assertEqual(self.calls, [self.wallpaper_dir / "a.jpg"])
+        self.assertTrue(self.app._auto_running)
+        self.assertFalse(self.app._auto_paused)
+        self.assertEqual(self.app._auto_remaining, 3.0)
+        self.assertEqual(scheduled[-1][0], 1000)
+
+    def test_auto_rechecks_visibility_at_fire_time(self) -> None:
+        scheduled, _cancelled = self._install_fake_timer()
+        checks = iter([True, True, False])
+        self.app._desktop_hidden = lambda: next(checks, False)
+        self.app.interval_var.set("1s")
+
+        self.app._start_auto()
+        self.assertFalse(self.app._auto_paused)
+        self.auto_now[0] += 1.0
+        scheduled[0][1]()
+
+        self.assertEqual(self.calls, [])
+        self.assertTrue(self.app._auto_running)
+        self.assertTrue(self.app._auto_paused)
+        self.assertEqual(self.app._auto_remaining, 0.0)
+        self.assertIn("计时已暂停", self.app.status_var.get())
+        self.assertEqual(len(scheduled), 2)
+        self.assertEqual(scheduled[1][0], 1000)
+
+    def test_auto_pauses_when_visibility_probe_fails(self) -> None:
+        scheduled, _cancelled = self._install_fake_timer()
+        self.app._desktop_hidden = mock.Mock(side_effect=OSError("检测失败"))
+        self.app.interval_var.set("1s")
+
+        self.app._start_auto()
+
+        self.assertTrue(self.app._auto_paused)
+        self.assertEqual(self.calls, [])
+        self.assertEqual(len(scheduled), 1)
+        self.assertEqual(scheduled[0][0], 1000)
+        self.assertIn("计时暂停", self.app.auto_status_var.get())
 
     def test_start_auto_rejects_bad_interval_and_empty_filter(self) -> None:
         scheduled, _cancelled = self._install_fake_timer()
@@ -336,6 +529,125 @@ class WallpaperGuiTests(unittest.TestCase):
             show_error.assert_called_once()
             self.assertIn("模拟失败", show_error.call_args.args[1])
         self.assertEqual(self.tool.load_state()["last_wallpaper"], "a.jpg")
+
+    def test_ai_suggestion_only_writes_confirmed_and_selected_tags(self) -> None:
+        self.app.tree.selection_set("1")
+        self.app._on_tree_select(None)
+        requests = []
+
+        def fake_opener(request, timeout):
+            requests.append(json.loads(request.data.decode("utf-8")))
+
+            class FakeResponse:
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, *_args):
+                    return False
+
+                def read(self):
+                    return json.dumps(
+                        {"choices": [{"message": {"content": '["雪山", "蓝色", "冬季", "夜景"]'}}]},
+                        ensure_ascii=False,
+                    ).encode("utf-8")
+
+            return FakeResponse()
+
+        config = ai.AIConfig(
+            api_key="sk-test", base_url="https://example.test/v1", timeout=2.0
+        )
+        self.app._tag_suggester = lambda image, existing: ai.suggest_tags(
+            image, existing, config=config, opener=fake_opener
+        )
+        seen = []
+
+        def confirm(image, suggestions):
+            seen.append((image, list(suggestions)))
+            return ["雪山", "冬季"]
+
+        self.app._confirm_ai_tags = confirm
+        self.app._suggest_tags_for_selection()
+
+        self.assertEqual(seen, [("a.jpg", ["雪山", "冬季", "夜景"])])
+        self.assertIn("文件名：a.jpg", requests[0]["messages"][1]["content"])
+        self.assertIn("已有标签：风景、蓝色", requests[0]["messages"][1]["content"])
+        self.assertEqual(
+            self.tool.load_tags()["a.jpg"], ["风景", "蓝色", "雪山", "冬季"]
+        )
+        self.assertIn("已为 a.jpg 添加 AI 建议标签", self.app.status_var.get())
+
+    def test_ai_suggestion_cancel_keeps_tags_unchanged(self) -> None:
+        self.app.tree.selection_set("1")
+        self.app._on_tree_select(None)
+        self.app._tag_suggester = lambda _image, _existing: ["雪山", "冬季"]
+        self.app._confirm_ai_tags = lambda _image, _tags: None
+
+        with mock.patch.object(gui.messagebox, "showerror") as show_error:
+            self.app._suggest_tags_for_selection()
+            show_error.assert_not_called()
+
+        self.assertEqual(self.tool.load_tags()["a.jpg"], ["风景", "蓝色"])
+        self.assertIn("已取消", self.app.status_var.get())
+        self.assertIn("未修改标签", self.app.status_var.get())
+
+    def test_ai_suggestion_failure_is_nonfatal(self) -> None:
+        self.app.tree.selection_set("1")
+        self.app._on_tree_select(None)
+        self.app._tag_suggester = mock.Mock(
+            side_effect=wp.ToolError("未配置 AI 密钥，请先设置环境变量 WALLPAPER_AI_KEY。")
+        )
+
+        with mock.patch.object(gui.messagebox, "showerror") as show_error:
+            self.app._suggest_tags_for_selection()
+            show_error.assert_called_once()
+            self.assertIn("AI 建议暂不可用", show_error.call_args.args[1])
+            self.assertIn("WALLPAPER_AI_KEY", show_error.call_args.args[1])
+            self.assertEqual(self.tool.load_tags()["a.jpg"], ["风景", "蓝色"])
+            # AI 不可用时，本地切换仍然正常。
+            self.app._switch_now()
+        self.assertEqual(self.calls, [self.wallpaper_dir / "a.jpg"])
+
+    def test_ai_confirmation_dialog_returns_only_checked_suggestions(self) -> None:
+        self.app.tree.selection_set("1")
+        self.app._on_tree_select(None)
+        self.app._tag_suggester = lambda _image, _existing: ["雪山", "冬季"]
+        callback_errors = []
+
+        def drive_dialog() -> None:
+            dialogs = [
+                child
+                for child in self.root.winfo_children()
+                if isinstance(child, tk.Toplevel)
+            ]
+            dialog = dialogs[0] if dialogs else None
+            try:
+                self.assertIsNotNone(dialog)
+                widgets = []
+                pending = list(dialog.winfo_children())
+                while pending:
+                    widget = pending.pop()
+                    widgets.append(widget)
+                    pending.extend(widget.winfo_children())
+                checks = {
+                    w.cget("text"): w for w in widgets if isinstance(w, ttk.Checkbutton)
+                }
+                buttons = {
+                    w.cget("text"): w for w in widgets if isinstance(w, ttk.Button)
+                }
+                self.assertEqual(set(checks), {"雪山", "冬季"})
+                checks["冬季"].invoke()
+                buttons["确认添加"].invoke()
+            except Exception as exc:  # 避免对话框卡住测试进程
+                callback_errors.append(exc)
+            finally:
+                if dialog is not None and dialog.winfo_exists():
+                    dialog.destroy()
+
+        self.root.after(50, drive_dialog)
+        self.app._suggest_tags_for_selection()
+
+        self.assertEqual(callback_errors, [])
+        self.assertEqual(self.tool.load_tags()["a.jpg"], ["风景", "蓝色", "雪山"])
 
 
 if __name__ == "__main__":

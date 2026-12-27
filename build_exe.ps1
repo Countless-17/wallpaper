@@ -108,4 +108,19 @@ Write-Host ""
 Write-Host "已生成：$($file.FullName)"
 Write-Host "大小：$([math]::Round($file.Length / 1MB, 2)) MB"
 Write-Host "SHA256：$($hash.Hash)"
-Remove-Item -Recurse -Force -LiteralPath $buildTemp -ErrorAction SilentlyContinue
+
+$versionMatch = Select-String -LiteralPath (Join-Path $PSScriptRoot "wallpaper.py") -Pattern '^VERSION = "([^"]+)"$' | Select-Object -First 1
+if (-not $versionMatch) {
+    throw "无法从 wallpaper.py 读取应用版本号。"
+}
+$version = $versionMatch.Matches[0].Groups[1].Value
+$releaseZip = Join-Path $PSScriptRoot "dist\LightWallpaper-$version.zip"
+$releaseFiles = @($exe, (Join-Path $PSScriptRoot "README.md"))
+Compress-Archive -LiteralPath $releaseFiles -DestinationPath $releaseZip -Force
+$zipFile = Get-Item -LiteralPath $releaseZip
+$zipHash = Get-FileHash -LiteralPath $releaseZip -Algorithm SHA256
+Write-Host ""
+Write-Host "已生成发布包：$($zipFile.FullName)"
+Write-Host "大小：$([math]::Round($zipFile.Length / 1MB, 2)) MB"
+Write-Host "SHA256：$($zipHash.Hash)"
+# `.build-tmp` is ignored by Git and can be removed manually after a build.

@@ -153,6 +153,39 @@ class WallpaperToolTests(unittest.TestCase):
         _image, removed, missing = self.tool.remove_tags("a.jpg", ["不存在"])
         self.assertEqual((removed, missing), ([], ["不存在"]))
 
+    def test_edit_tag_keeps_order_and_rejects_conflicts(self) -> None:
+        self.tool.add_tags("a.jpg", ["风景", "清爽", "夜景"])
+        image, old_tag, new_tag = self.tool.edit_tag("a.jpg", "清爽", " 蓝色 ")
+        self.assertEqual((image, old_tag, new_tag), ("a.jpg", "清爽", "蓝色"))
+        self.assertEqual(
+            self.tool.load_tags()["a.jpg"], ["风景", "蓝色", "夜景"]
+        )
+
+        # 同名编辑是幂等的（只去掉两端空白），不会重复写入。
+        self.assertEqual(
+            self.tool.edit_tag("a.jpg", "蓝色", " 蓝色 "),
+            ("a.jpg", "蓝色", "蓝色"),
+        )
+        self.assertEqual(
+            self.tool.load_tags()["a.jpg"], ["风景", "蓝色", "夜景"]
+        )
+
+        with self.assertRaisesRegex(wp.ToolError, "已经有标签"):
+            self.tool.edit_tag("a.jpg", "风景", "蓝色")
+        with self.assertRaisesRegex(wp.ToolError, "没有标签"):
+            self.tool.edit_tag("a.jpg", "不存在", "冬季")
+        with self.assertRaisesRegex(wp.ToolError, "不能为空"):
+            self.tool.edit_tag("a.jpg", "风景", "  ")
+        with self.assertRaisesRegex(wp.ToolError, "逗号"):
+            self.tool.edit_tag("a.jpg", "风景", "风,景")
+        self.assertEqual(
+            self.tool.load_tags()["a.jpg"], ["风景", "蓝色", "夜景"]
+        )
+        # 删除其他标签后，改名后的标签仍可正常编辑。
+        self.tool.remove_tags("a.jpg", ["夜景"])
+        self.tool.edit_tag("a.jpg", "蓝色", "湖水蓝")
+        self.assertEqual(self.tool.load_tags()["a.jpg"], ["风景", "湖水蓝"])
+
     def test_tag_validation_and_image_reference_errors(self) -> None:
         with self.assertRaisesRegex(wp.ToolError, "不能为空"):
             self.tool.add_tags("1", ["   "])
@@ -352,6 +385,96 @@ class WallpaperToolTests(unittest.TestCase):
         self.assertEqual(scheduler.wait_seconds(35.0), 10.0)
         with self.assertRaises(ValueError):
             wp.Scheduler(0, 0.0)
+
+    def test_foreground_visibility_rule_is_conservative(self) -> None:
+        screen = (0, 0, 1920, 1080)
+        hides = wp.foreground_hides_desktop
+
+        # 桌面、任务栏即使铺满屏幕也不算“遮住”；普通小窗口会露出壁纸。
+        self.assertFalse(
+            hides("Progman", screen, virtual_screen=screen, maximized=True, monitor_count=1)
+        )
+        self.assertFalse(
+            hides("WorkerW", screen, virtual_screen=screen, maximized=False, monitor_count=1)
+        )
+        self.assertFalse(
+            hides(
+                "Shell_TrayWnd",
+                screen,
+                virtual_screen=screen,
+                maximized=False,
+                monitor_count=1,
+            )
+        )
+        self.assertFalse(
+            hides(
+                "Notepad",
+                (100, 100, 1100, 800),
+                virtual_screen=screen,
+                maximized=False,
+                monitor_count=1,
+            )
+        )
+        self.assertFalse(
+            hides(
+                "",
+                screen,
+                virtual_screen=screen,
+                maximized=True,
+                monitor_count=1,
+            )
+        )
+        self.assertFalse(
+            hides(
+                "Notepad",
+                None,
+                virtual_screen=screen,
+                maximized=True,
+                monitor_count=1,
+            )
+        )
+
+        # 全屏窗口单屏、多屏都算；单显示器最大化时任务栏之外的壁纸已被遮住。
+        self.assertTrue(
+            hides(
+                "Chrome_WidgetWin_1",
+                screen,
+                virtual_screen=screen,
+                maximized=True,
+                monitor_count=1,
+            )
+        )
+        self.assertTrue(
+            hides(
+                "Chrome_WidgetWin_1",
+                (-8, -8, 1928, 1040),
+                virtual_screen=screen,
+                maximized=True,
+                monitor_count=1,
+            )
+        )
+        self.assertFalse(
+            hides(
+                "Chrome_WidgetWin_1",
+                (-8, -8, 1928, 1040),
+                virtual_screen=screen,
+                maximized=True,
+                monitor_count=2,
+            )
+        )
+        self.assertTrue(
+            hides(
+                "Chrome_WidgetWin_1",
+                (-8, -8, 3848, 1090),
+                virtual_screen=(0, 0, 3840, 1080),
+                maximized=True,
+                monitor_count=2,
+            )
+        )
+
+    @unittest.skipUnless(os.name == "nt", "仅 Windows 有前台窗口检测")
+    def test_desktop_visibility_probe_returns_bool(self) -> None:
+        self.assertIsInstance(wp.desktop_is_hidden(), bool)
 
     def test_corrupt_or_wrongly_shaped_data_files_are_reported(self) -> None:
         self.tool.tags_path.write_text("{not json", encoding="utf-8")

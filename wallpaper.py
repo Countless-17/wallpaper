@@ -23,6 +23,7 @@ from typing import Callable, Iterable, Sequence
 
 IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".bmp"}
 DEFAULT_INTERVAL_SECONDS = 30 * 60
+VERSION = "1.2.0"
 SPI_SETDESKWALLPAPER = 20
 SPIF_UPDATEINIFILE = 1
 SPIF_SENDCHANGE = 2
@@ -213,6 +214,100 @@ def apply_wallpaper(path: Path) -> None:
         raise ToolError(
             f"Windows 没有接受这张图片（错误码 {error_code}）：{path.name}"
         )
+
+
+_DESKTOP_SHELL_CLASSES = {
+    "progman",
+    "workerw",
+    "shell_traywnd",
+    "shell_secondarytraywnd",
+}
+
+
+def foreground_hides_desktop(
+    window_class: str,
+    window_rect: tuple[int, int, int, int] | None,
+    *,
+    virtual_screen: tuple[int, int, int, int],
+    maximized: bool,
+    monitor_count: int,
+) -> bool:
+    """判断前台窗口是否能完全遮住桌面；无法确认时返回 False（宁可不切换）。
+
+    ``virtual_screen`` 是 (x, y, width, height)，窗口矩形是 (left, top, right, bottom)。
+    单显示器上最大化窗口会留下任务栏区域，但任务栏同样不透明，所以允许计时。
+    多显示器上必须有窗口覆盖整个虚拟桌面，否则其他屏幕仍能看到壁纸。
+    """
+    if not window_class or window_class.casefold() in _DESKTOP_SHELL_CLASSES:
+        return False
+    if window_rect is None:
+        return False
+    left, top, right, bottom = window_rect
+    screen_x, screen_y, screen_width, screen_height = virtual_screen
+    if (
+        left <= screen_x
+        and top <= screen_y
+        and right >= screen_x + screen_width
+        and bottom >= screen_y + screen_height
+    ):
+        return True
+    return bool(maximized and monitor_count == 1)
+
+
+def desktop_is_hidden() -> bool:
+    """Windows 上检查桌面是否被前台窗口可靠地遮住。
+
+    只把「最大化或全屏、足以盖住壁纸」的普通窗口视为安全；在桌面、任务栏、
+    轻壁纸的小窗口或任意普通窗口前面时都返回 False，从而暂停自动切换。
+    """
+    if os.name != "nt":
+        return False
+    try:
+        from ctypes import wintypes
+
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        user32.GetForegroundWindow.argtypes = []
+        user32.GetForegroundWindow.restype = wintypes.HWND
+        user32.GetClassNameW.argtypes = [
+            wintypes.HWND,
+            wintypes.LPWSTR,
+            ctypes.c_int,
+        ]
+        user32.GetClassNameW.restype = ctypes.c_int
+        user32.GetWindowRect.argtypes = [
+            wintypes.HWND,
+            ctypes.POINTER(wintypes.RECT),
+        ]
+        user32.GetWindowRect.restype = wintypes.BOOL
+        user32.IsZoomed.argtypes = [wintypes.HWND]
+        user32.IsZoomed.restype = wintypes.BOOL
+        user32.GetSystemMetrics.argtypes = [ctypes.c_int]
+        user32.GetSystemMetrics.restype = ctypes.c_int
+
+        window = user32.GetForegroundWindow()
+        if not window:
+            return False
+        class_buffer = ctypes.create_unicode_buffer(256)
+        if not user32.GetClassNameW(window, class_buffer, len(class_buffer)):
+            return False
+        rectangle = wintypes.RECT()
+        if not user32.GetWindowRect(window, ctypes.byref(rectangle)):
+            return False
+        return foreground_hides_desktop(
+            class_buffer.value,
+            (rectangle.left, rectangle.top, rectangle.right, rectangle.bottom),
+            virtual_screen=(
+                user32.GetSystemMetrics(76),
+                user32.GetSystemMetrics(77),
+                user32.GetSystemMetrics(78),
+                user32.GetSystemMetrics(79),
+            ),
+            maximized=bool(user32.IsZoomed(window)),
+            monitor_count=user32.GetSystemMetrics(80),
+        )
+    except (AttributeError, OSError):
+        # 拿不到可靠信息时暂停计时，不让用户在能看到桌面时突然看到壁纸变化。
+        return False
 
 
 class Scheduler:
@@ -432,6 +527,27 @@ class WallpaperTool:
             self.save_tags(all_tags)
         return image, removed, missing
 
+    def edit_tag(
+        self, reference: str, raw_old: str, raw_new: str
+    ) -> tuple[str, str, str]:
+        """把一张图片的一个标签原地改成新名字，保持其余标签及顺序不变。"""
+        old_tag = normalize_tag(raw_old)
+        new_tag = normalize_tag(raw_new)
+        config = self.load_config()
+        wallpapers = scan_wallpapers(config.wallpaper_dir)
+        image = self._resolve_image(config.wallpaper_dir, wallpapers, reference)
+        all_tags = self.load_tags()
+        current = all_tags.get(image, [])
+        if old_tag not in current:
+            raise ToolError(f"{image} 没有标签“{old_tag}”。")
+        if old_tag == new_tag:
+            return image, old_tag, new_tag
+        if new_tag in current:
+            raise ToolError(f"{image} 已经有标签“{new_tag}”，不能重复。")
+        all_tags[image] = [new_tag if tag == old_tag else tag for tag in current]
+        self.save_tags(all_tags)
+        return image, old_tag, new_tag
+
     def _snapshot(
         self, required_tags: Iterable[str], match: str
     ) -> tuple[Config, list[str], dict[str, list[str]], list[str]]:
@@ -521,8 +637,9 @@ def _add_filter_options(parser: argparse.ArgumentParser) -> None:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="wallpaper.py",
-        description="轻壁纸：定时/立刻切换 Windows 壁纸，支持标签增删与按标签筛选。",
+        description=f"轻壁纸 v{VERSION}：定时/立刻切换 Windows 壁纸，支持标签增删与按标签筛选。",
     )
+    parser.add_argument("--version", action="version", version=f"轻壁纸 v{VERSION}")
     commands = parser.add_subparsers(dest="command", required=True)
 
     init_parser = commands.add_parser("init", help="设置壁纸文件夹和默认切换间隔")
