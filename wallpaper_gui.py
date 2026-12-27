@@ -357,7 +357,7 @@ class WallpaperList(tk.Canvas):
         header.create_line(margin, height - 1, width - margin, height - 1, fill="#cbd5e1")
 
     def _redraw(self) -> None:
-        previous_top = max(0.0, self.canvasy(0))
+        previous_view = self.yview()[0]
         self._cancel_edit()
         tk.Canvas.delete(self, "all")
         self._row_boxes.clear()
@@ -465,18 +465,19 @@ class WallpaperList(tk.Canvas):
             y = y2
         self._scroll_height = max(y, float(self.winfo_height()), 1.0)
         self.configure(scrollregion=(0, 0, width, self._scroll_height))
-        max_top = max(0.0, self._scroll_height - max(self.winfo_height(), 1))
-        self.yview_moveto(min(previous_top, max_top) / self._scroll_height)
+        self.yview_moveto(previous_view)
         self._draw_header()
 
     # ---------- 交互 ----------
 
     def _on_click(self, event: tk.Event) -> str:
         self._cancel_edit()
+        x = float(self.canvasx(event.x))
+        y = float(self.canvasy(event.y))
         for hit in reversed(self._chip_hits):
             if (
-                float(hit["x1"]) <= event.x <= float(hit["x2"])
-                and float(hit["y1"]) <= event.y <= float(hit["y2"])
+                float(hit["x1"]) <= x <= float(hit["x2"])
+                and float(hit["y1"]) <= y <= float(hit["y2"])
             ):
                 iid = str(hit["iid"])
                 image = str(hit["image"])
@@ -488,13 +489,13 @@ class WallpaperList(tk.Canvas):
                 if not self._can_edit():
                     self._on_locked()
                     return "break"
-                if event.x >= float(hit["close_x"]):
+                if x >= float(hit["close_x"]):
                     self._on_delete_tag(image, tag)
                 else:
                     self._begin_edit(image, tag)
                 return "break"
         for iid, (y1, y2) in self._row_boxes.items():
-            if y1 <= event.y < y2:
+            if y1 <= y < y2:
                 self._selected = iid
                 self._redraw()
                 self.focus_set()

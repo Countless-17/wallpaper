@@ -1,4 +1,4 @@
-# 轻壁纸 v1.2.0
+# 轻壁纸 v1.2.1
 
 一个只依赖 Python 标准库的 Windows 桌面壁纸工具：提供普通桌面窗口和命令行两种用法，支持定时轮换、立刻切换、给壁纸添加/删除/改名标签、按标签筛选切换范围。桌面窗口版还能检测桌面是否可见，在用户能看到壁纸时暂停自动切换计时，并提供可选的 AI 标签建议。
 
@@ -13,9 +13,9 @@
 
 ### 直接运行 EXE（无需安装 Python）
 
-**不要直接双击工作区里的 `dist\LightWallpaper.exe`。**请用文件资源管理器打开 `dist` 文件夹，右键 `LightWallpaper-1.2.0.zip`，选择“全部解压缩”，解压到桌面或下载等普通目录（例如 `C:\Users\Countless\Desktop`），再运行解压出来的 `LightWallpaper.exe`。首次启动如果被 Windows SmartScreen 拦下，选择“更多信息 → 仍要运行”。
+**不要直接双击工作区里的 `dist\LightWallpaper.exe`。**请用文件资源管理器打开 `dist` 文件夹，右键 `LightWallpaper-1.2.1.zip`，选择“全部解压缩”，解压到桌面或下载等普通目录（例如 `C:\Users\Countless\Desktop`），再运行解压出来的 `LightWallpaper.exe`。首次启动如果被 Windows SmartScreen 拦下，选择“更多信息 → 仍要运行”。
 
-**不要解压到 `D:\DSH_workspace` 或 `dist` 里的任何子文件夹**（例如 `D:\DSH_workspace\wallpaper_tool\dist\LightWallpaper-1.2.0`）。那些位置仍在工作区内，解压出来的新文件还是会继承低完整性标签，错误照旧。判断方法：在资源管理器地址栏里不应再看到 `D:\DSH_workspace`，而应停在“桌面”或 `C:\Users\Countless\Desktop` 下的文件夹。
+**不要解压到 `D:\DSH_workspace` 或 `dist` 里的任何子文件夹**（例如 `D:\DSH_workspace\wallpaper_tool\dist\LightWallpaper-1.2.1`）。那些位置仍在工作区内，解压出来的新文件还是会继承低完整性标签，错误照旧。判断方法：在资源管理器地址栏里不应再看到 `D:\DSH_workspace`，而应停在“桌面”或 `C:\Users\Countless\Desktop` 下的文件夹。
 
 原因是：本项目的 EXE 在 DeepSeek Harness 工作区中生成，会继承 Windows 的“低完整性级别（Low Mandatory Level）”标签。Windows 启动这类 EXE 时，也会把进程降为低完整性；低完整性进程不能写 `%APPDATA%\WallpaperTool`，也不能设置桌面壁纸。典型报错是：
 
@@ -45,7 +45,7 @@ python wallpaper_gui.py
 
 窗口是普通桌面窗口，不需要安装额外依赖。已有命令行配置时会直接读取同一个数据目录；窗口启动后默认**不会**自动切换，需要手动点击开始。
 
-需要确认版本时，可以运行 `python wallpaper.py --version`；标题栏和命令行帮助也会显示 `v1.2.0`。
+需要确认版本时，可以运行 `python wallpaper.py --version`；标题栏和命令行帮助也会显示 `v1.2.1`。
 
 ### 版本约定
 
@@ -252,18 +252,18 @@ python wallpaper.py init "D:\新的壁纸目录" --interval 30m --force
 python -m unittest -v
 ```
 
-当前共 51 项测试，覆盖命令行核心、Tkinter 窗口逻辑（包括标签块的点击编辑/单标签删除、高 DPI 缩放计算、桌面可见时的暂停/续计与切换前确认）和 AI 标签建议（假模型、无网络）。测试使用假的壁纸设置函数，不会改动当前桌面壁纸。测试临时文件放在项目内的 `.test_tmp`，运行结束后自动清理。
+当前共 52 项测试，覆盖命令行核心、Tkinter 窗口逻辑（包括标签块的点击编辑/单标签删除、列表滚动后的点击定位与滚动位置保持、高 DPI 缩放计算、桌面可见时的暂停/续计与切换前确认）和 AI 标签建议（假模型、无网络）。测试使用假的壁纸设置函数，不会改动当前桌面壁纸。测试临时文件放在项目内的 `.test_tmp`，运行结束后自动清理。
 
 ## 打包成 EXE
 
-在项目目录运行下面的命令，会创建独立的打包环境、安装固定版本的 PyInstaller，并生成 `dist\LightWallpaper.exe` 和带当前版本号的 `dist\LightWallpaper-1.2.0.zip`：
+在项目目录运行下面的命令，会创建独立的打包环境、安装固定版本的 PyInstaller，并生成 `dist\LightWallpaper.exe` 和带当前版本号的 `dist\LightWallpaper-1.2.1.zip`：
 
 ```powershell
 cd D:\DSH_workspace\wallpaper_tool
 powershell -NoProfile -ExecutionPolicy Bypass -File .\build_exe.ps1
 ```
 
-脚本会从 `wallpaper.py` 的 `VERSION` 读取版本号，并组装发布用 ZIP；需要能访问 Python 包索引以下载 PyInstaller，过程中不会改动现有 Python 环境。重复打包会覆盖旧 EXE，并生成使用 `%USERPROFILE%\AppData\LocalLow\LightWallpaper\Runtime` 作为解压目录的新单文件程序；该目录及其上级目录都不需要事先手动创建。`build/`、`dist/`、`.build-tmp/` 和 `.build-venv/` 是生成目录，已加入 `.gitignore`，不会提交到 Git 仓库；发布给同学时可以直接附带重新生成的 `dist\LightWallpaper-1.2.0.zip`，或把它作为 GitHub Release 附件上传。数据仍保存在使用者的 `%APPDATA%\WallpaperTool`，不会写进程序目录；AI 配置只在使用者自己的环境变量里，不会打进 EXE。
+脚本会从 `wallpaper.py` 的 `VERSION` 读取版本号，并组装发布用 ZIP；需要能访问 Python 包索引以下载 PyInstaller，过程中不会改动现有 Python 环境。重复打包会覆盖旧 EXE，并生成使用 `%USERPROFILE%\AppData\LocalLow\LightWallpaper\Runtime` 作为解压目录的新单文件程序；该目录及其上级目录都不需要事先手动创建。`build/`、`dist/`、`.build-tmp/` 和 `.build-venv/` 是生成目录，已加入 `.gitignore`，不会提交到 Git 仓库；发布给同学时可以直接附带重新生成的 `dist\LightWallpaper-1.2.1.zip`，或把它作为 GitHub Release 附件上传。数据仍保存在使用者的 `%APPDATA%\WallpaperTool`，不会写进程序目录；AI 配置只在使用者自己的环境变量里，不会打进 EXE。
 
 ## 项目结构
 
@@ -278,7 +278,7 @@ wallpaper_tool/
 ├── build_exe.ps1      # 一键生成单文件 EXE
 ├── dist/
 │   ├── LightWallpaper.exe  # 打包产物（不提交 Git）
-│   └── LightWallpaper-1.2.0.zip  # 给同学解压后运行的发布包（不提交 Git）
+│   └── LightWallpaper-1.2.1.zip  # 给同学解压后运行的发布包（不提交 Git）
 ├── README.md
 ├── spec.md
 ├── 启动轻壁纸.bat

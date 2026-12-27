@@ -71,8 +71,16 @@ class WallpaperGuiTests(unittest.TestCase):
             for iid in self.app.tree.get_children()
         ]
 
+    def click_chip(
+        self, tree: gui.WallpaperList, chip: dict[str, object], *, on_close: bool = False
+    ) -> None:
+        top = float(tree.canvasy(0))
+        x = float(chip["close_x"] if on_close else chip["x1"]) + 5
+        y = (float(chip["y1"]) + float(chip["y2"])) / 2 - top
+        tree._on_click(SimpleNamespace(x=x, y=y))
+
     def test_loads_saved_settings_and_lists_library(self) -> None:
-        self.assertEqual(self.root.title(), "轻壁纸 v1.2.0")
+        self.assertEqual(self.root.title(), "轻壁纸 v1.2.1")
         self.assertEqual(self.app.folder_var.get(), str(self.wallpaper_dir.resolve()))
         self.assertEqual(self.app.interval_var.get(), "30m")
         self.assertEqual(
@@ -220,11 +228,7 @@ class WallpaperGuiTests(unittest.TestCase):
             )
 
         chip = hit("蓝色")
-        tree._on_click(
-            SimpleNamespace(
-                x=float(chip["x1"]) + 5, y=float(chip["y1"]) + 5
-            )
-        )
+        self.click_chip(tree, chip)
         self.assertEqual(tree.selection(), ("1",))
         self.assertIsNotNone(tree._editor)
         entry = tree._editor["entry"]
@@ -236,11 +240,7 @@ class WallpaperGuiTests(unittest.TestCase):
         self.assertEqual(tree.chips_for("1"), ("风景", "海蓝"))
 
         chip = hit("风景")
-        tree._on_click(
-            SimpleNamespace(
-                x=float(chip["close_x"]) + 5, y=float(chip["y1"]) + 5
-            )
-        )
+        self.click_chip(tree, chip, on_close=True)
         self.assertIsNone(tree._editor)
         self.assertEqual(self.tool.load_tags()["a.jpg"], ["海蓝"])
         self.assertEqual(tree.chips_for("1"), ("海蓝",))
@@ -257,11 +257,7 @@ class WallpaperGuiTests(unittest.TestCase):
             for item in tree._chip_hits
             if item["image"] == "a.jpg" and item["tag"] == "风景"
         )
-        tree._on_click(
-            SimpleNamespace(
-                x=float(chip["x1"]) + 5, y=float(chip["y1"]) + 5
-            )
-        )
+        self.click_chip(tree, chip)
         self.assertIsNone(tree._editor)
         self.assertIn("自动切换中，停止后", self.app.status_var.get())
         self.assertEqual(self.tool.load_tags()["a.jpg"], ["风景", "蓝色"])
@@ -269,6 +265,55 @@ class WallpaperGuiTests(unittest.TestCase):
         self.app._delete_tag_chip("a.jpg", "风景")
         self.assertEqual(self.tool.load_tags()["a.jpg"], ["风景", "蓝色"])
         self.app._stop_auto()
+
+    def test_scrolled_tag_click_uses_row_position_and_keeps_scroll(self) -> None:
+        for index in range(9):
+            name = f"extra-{index:02}.jpg"
+            (self.wallpaper_dir / name).write_bytes(b"fake image")
+            self.tool.add_tags(name, [f"标签{index}", f"分类{index}"])
+        self.root.geometry("900x700+10000+10000")
+        self.root.deiconify()
+        self.root.update()
+        self.app._refresh_view()
+        self.root.update_idletasks()
+
+        tree = self.app.tree
+        tree.redraw()
+        self.root.update_idletasks()
+        tree.yview_moveto(0.5)
+        self.root.update_idletasks()
+        top = float(tree.canvasy(0))
+        view_bottom = top + float(tree.winfo_height())
+        visible = [
+            item
+            for item in tree._chip_hits
+            if str(item["image"]).startswith("extra-")
+            and top <= float(item["y1"])
+            and float(item["y2"]) <= view_bottom
+        ]
+        self.assertTrue(visible)
+        target = visible[-1]
+        iid = self.app._iid_by_image[str(target["image"])]
+        self.assertGreater(int(iid), 5)
+
+        p = self.app._px
+        before_view = tree.yview()[0]
+        self.click_chip(tree, target)
+        self.root.update_idletasks()
+        self.assertEqual(tree.selection(), (iid,))
+        self.assertIsNotNone(tree._editor)
+        self.assertEqual(tree._editor["image"], target["image"])
+        self.assertEqual(tree._editor["tag"], target["tag"])
+        self.assertEqual(tree.yview()[0], before_view)
+        tree._cancel_edit()
+
+        row_y1, row_y2 = tree._row_boxes[iid]
+        tree._on_click(
+            SimpleNamespace(x=p(30), y=(row_y1 + row_y2) / 2 - top)
+        )
+        self.root.update_idletasks()
+        self.assertEqual(tree.selection(), (iid,))
+        self.assertEqual(tree.yview()[0], before_view)
 
     def test_choose_folder_cancel_keeps_data_and_confirm_clears_data(self) -> None:
         other = self.tmp / "other"
