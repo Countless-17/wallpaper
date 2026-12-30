@@ -14,6 +14,11 @@ import wallpaper as wp
 import wallpaper_gui as gui
 import ai_tags as ai
 
+try:
+    from PIL import Image as PILImage
+except ImportError:
+    PILImage = None
+
 
 TEST_TMP_ROOT = Path(__file__).resolve().parent / ".test_tmp"
 
@@ -27,10 +32,20 @@ class WallpaperGuiTests(unittest.TestCase):
 
         self.wallpaper_dir = self.tmp / "wallpapers"
         self.wallpaper_dir.mkdir()
-        (self.wallpaper_dir / "a.jpg").write_bytes(b"fake image")
-        (self.wallpaper_dir / "b.png").write_bytes(b"fake image")
         (self.wallpaper_dir / "sub").mkdir()
-        (self.wallpaper_dir / "sub" / "c.bmp").write_bytes(b"fake image")
+        if PILImage is not None:
+            PILImage.new("RGB", (320, 200), (180, 90, 60)).save(
+                self.wallpaper_dir / "a.jpg"
+            )
+            PILImage.new("RGB", (160, 240), (40, 110, 180)).save(
+                self.wallpaper_dir / "b.png"
+            )
+            PILImage.new("RGB", (200, 100), (60, 160, 90)).save(
+                self.wallpaper_dir / "sub" / "c.bmp"
+            )
+        else:
+            for name in ("a.jpg", "b.png", "sub/c.bmp"):
+                (self.wallpaper_dir / name).write_bytes(b"fake image")
         (self.wallpaper_dir / "notes.txt").write_text("not an image", encoding="utf-8")
 
         self.calls: list[Path] = []
@@ -80,7 +95,7 @@ class WallpaperGuiTests(unittest.TestCase):
         tree._on_click(SimpleNamespace(x=x, y=y))
 
     def test_loads_saved_settings_and_lists_library(self) -> None:
-        self.assertEqual(self.root.title(), "轻壁纸 v1.2.1")
+        self.assertEqual(self.root.title(), "轻壁纸 v1.3.0")
         self.assertEqual(self.app.folder_var.get(), str(self.wallpaper_dir.resolve()))
         self.assertEqual(self.app.interval_var.get(), "30m")
         self.assertEqual(
@@ -109,6 +124,89 @@ class WallpaperGuiTests(unittest.TestCase):
         self.assertLessEqual(self.root.winfo_reqwidth(), 960)
         self.assertLessEqual(self.root.winfo_reqheight(), 700)
         self.assertGreaterEqual(self.root.minsize()[1], 700)
+
+    def test_preview_follows_selection_refresh_and_filter(self) -> None:
+        if gui.Image is None:
+            self.skipTest("当前环境没有安装 Pillow，跳过预览渲染测试")
+        self.assertEqual(self.app.preview_caption_var.get(), "未选择图片")
+        self.assertTrue(self.app.preview_canvas.find_withtag("preview-placeholder"))
+        self.assertFalse(self.app.preview_canvas.find_withtag("preview-image"))
+
+        self.app.tree.selection_set("1")
+        self.app._on_tree_select(None)
+        self.assertEqual(self.app.preview_caption_var.get(), "a.jpg · 320×200")
+        self.assertTrue(self.app.preview_canvas.find_withtag("preview-image"))
+        photo = self.app._preview_photo
+        self.assertIsNotNone(photo)
+        self.assertLessEqual(photo.width(), self.app._preview_width)
+        self.assertLessEqual(photo.height(), self.app._preview_height)
+        self.assertAlmostEqual(photo.width() / photo.height(), 320 / 200, places=2)
+
+        self.app.tree.selection_set("2")
+        self.app._on_tree_select(None)
+        self.assertEqual(self.app.preview_caption_var.get(), "b.png · 160×240")
+        self.assertLess(self.app._preview_photo.width(), self.app._preview_photo.height())
+
+        # 增删标签、切换和保存设置都会刷新列表，选中的预览不能因此丢失。
+        self.app._refresh_view()
+        self.assertEqual(self.app.tree.selection(), ("2",))
+        self.assertEqual(self.app.preview_caption_var.get(), "b.png · 160×240")
+        self.assertTrue(self.app.preview_canvas.find_withtag("preview-image"))
+
+        self.app.filter_var.set("不存在")
+        self.app._apply_filter()
+        self.assertEqual(self.app.preview_caption_var.get(), "未选择图片")
+        self.assertTrue(self.app.preview_canvas.find_withtag("preview-placeholder"))
+        self.assertFalse(self.app.preview_canvas.find_withtag("preview-image"))
+
+    def test_preview_handles_broken_image_and_missing_pillow(self) -> None:
+        if gui.Image is None:
+            self.skipTest("当前环境没有安装 Pillow，跳过预览渲染测试")
+        (self.wallpaper_dir / "b.png").write_bytes(b"not an image")
+        self.app.tree.selection_set("2")
+        self.app._on_tree_select(None)
+        self.assertEqual(self.app.preview_caption_var.get(), "b.png · 无法预览")
+        self.assertTrue(self.app.preview_canvas.find_withtag("preview-placeholder"))
+        self.assertFalse(self.app.preview_canvas.find_withtag("preview-image"))
+        texts = " ".join(
+            self.app.preview_canvas.itemcget(item, "text")
+            for item in self.app.preview_canvas.find_withtag("preview-placeholder")
+        )
+        self.assertIn("无法读取", texts)
+
+        self.app.tree.selection_set("1")
+        self.app._on_tree_select(None)
+        self.assertEqual(self.app.preview_caption_var.get(), "a.jpg · 320×200")
+        self.assertTrue(self.app.preview_canvas.find_withtag("preview-image"))
+
+        with (
+            mock.patch.object(gui, "Image", None),
+            mock.patch.object(gui, "ImageOps", None),
+            mock.patch.object(gui, "ImageTk", None),
+        ):
+            self.app._on_tree_select(None)
+        texts = " ".join(
+            self.app.preview_canvas.itemcget(item, "text")
+            for item in self.app.preview_canvas.find_withtag("preview-placeholder")
+        )
+        self.assertIn("Pillow", texts)
+
+    def test_preview_respects_exif_orientation(self) -> None:
+        if gui.Image is None:
+            self.skipTest("当前环境没有安装 Pillow，跳过预览渲染测试")
+        image = PILImage.new("RGB", (320, 200), (90, 140, 200))
+        exif = PILImage.Exif()
+        exif[0x0112] = 6  # 向右旋转 90°，显示时应变成 200×320 的竖图。
+        image.save(self.wallpaper_dir / "rotated.jpg", exif=exif)
+        self.app._refresh_view()
+        iid = self.app._iid_by_image["rotated.jpg"]
+        self.app.tree.selection_set(iid)
+        self.app._on_tree_select(None)
+        self.assertEqual(
+            self.app.preview_caption_var.get(), "rotated.jpg · 200×320"
+        )
+        self.assertLess(self.app._preview_photo.width(), self.app._preview_photo.height())
+        self.assertEqual(self.app._preview_photo.height(), self.app._preview_height)
 
     def test_dpi_scale_helpers(self) -> None:
         self.assertEqual(gui.dpi_scale_for(96), 1.0)

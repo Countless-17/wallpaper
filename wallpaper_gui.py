@@ -13,6 +13,11 @@ from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 from tkinter import font as tkfont
 
+try:
+    from PIL import Image, ImageOps, ImageTk
+except ImportError:  # Pillow 仅用于图片预览；缺少时其他功能照常工作。
+    Image = ImageOps = ImageTk = None
+
 from ai_tags import suggest_tags as suggest_ai_tags
 from wallpaper import (
     DEFAULT_INTERVAL_SECONDS,
@@ -31,6 +36,9 @@ LABEL_TO_MATCH = {label: value for value, label in MATCH_LABELS.items()}
 BASE_DPI = 96.0
 MAX_UI_SCALE = 4.0
 AUTO_POLL_INTERVAL_MS = 1000
+PREVIEW_WIDTH = 232
+PREVIEW_HEIGHT = 150
+MIN_LIST_WIDTH = 520
 
 
 def enable_windows_dpi_awareness() -> bool:
@@ -324,7 +332,7 @@ class WallpaperList(tk.Canvas):
         if header is None:
             return
         p = self._px
-        width = max(header.winfo_width(), self._px(620))
+        width = max(header.winfo_width(), self._px(MIN_LIST_WIDTH))
         height = max(header.winfo_height(), self._px(30))
         margin, number_width, image_width, tag_x, _tag_width = (
             self._column_geometry(width)
@@ -363,7 +371,7 @@ class WallpaperList(tk.Canvas):
         self._row_boxes.clear()
         self._chip_hits.clear()
         p = self._px
-        width = max(self.winfo_width(), self._px(620))
+        width = max(self.winfo_width(), self._px(MIN_LIST_WIDTH))
         margin, number_width, image_width, tag_x, tag_width = (
             self._column_geometry(width)
         )
@@ -665,6 +673,8 @@ class WallpaperApp:
         self.hint_var = tk.StringVar()
         self.tag_var = tk.StringVar()
         self.status_var = tk.StringVar(value="就绪")
+        self.preview_caption_var = tk.StringVar(value="未选择图片")
+        self._preview_photo: object | None = None
 
         self._build_style()
         self._build_ui()
@@ -691,6 +701,11 @@ class WallpaperApp:
         style.configure(".", font=("Microsoft YaHei UI", 10))
         style.configure("Title.TLabel", font=("Microsoft YaHei UI", 20, "bold"))
         style.configure("Muted.TLabel", foreground="#666666")
+        style.configure(
+            "PreviewTitle.TLabel",
+            font=("Microsoft YaHei UI", 10, "bold"),
+            foreground="#334155",
+        )
 
     def _build_ui(self) -> None:
         p = self._px
@@ -877,6 +892,33 @@ class WallpaperApp:
         self.tag_entry.bind(
             "<Return>", lambda _event: self._add_tags_to_selection()
         )
+        self._build_preview(frame)
+
+    def _build_preview(self, parent: ttk.Frame) -> None:
+        p = self._px
+        self._preview_width = p(PREVIEW_WIDTH)
+        self._preview_height = p(PREVIEW_HEIGHT)
+        box = ttk.Frame(parent)
+        box.grid(row=0, column=1, rowspan=4, sticky="new", padx=(p(12), 0))
+        ttk.Label(box, text="图片预览", style="PreviewTitle.TLabel").pack(
+            anchor="w", pady=(0, p(4))
+        )
+        self.preview_canvas = tk.Canvas(
+            box,
+            width=self._preview_width,
+            height=self._preview_height,
+            background="#eef2f7",
+            highlightthickness=1,
+            highlightbackground="#d7dee8",
+        )
+        self.preview_canvas.pack()
+        ttk.Label(
+            box,
+            textvariable=self.preview_caption_var,
+            style="Muted.TLabel",
+            wraplength=self._preview_width,
+            justify="left",
+        ).pack(anchor="w", pady=(p(4), 0))
 
     # ---------- 初始状态与列表 ----------
 
@@ -935,6 +977,7 @@ class WallpaperApp:
                 self.summary_var.set("无法读取壁纸列表")
                 self.hint_var.set(str(exc))
             self._update_tag_buttons()
+            self._update_preview()
             return
 
         self._displayed_entries = entries
@@ -979,6 +1022,7 @@ class WallpaperApp:
                 "没有符合当前标签条件的壁纸，可以调整条件或点击“清除筛选”。"
             )
         self._update_tag_buttons()
+        self._update_preview()
 
     def _update_tag_buttons(self) -> None:
         enabled = not self._auto_running and bool(self.tree.selection())
@@ -992,6 +1036,67 @@ class WallpaperApp:
 
     def _on_tree_select(self, _event: tk.Event | None = None) -> None:
         self._update_tag_buttons()
+        self._update_preview()
+
+    def _show_preview_message(self, message: str) -> None:
+        self._preview_photo = None
+        self.preview_canvas.delete("all")
+        self.preview_canvas.create_text(
+            self._preview_width / 2,
+            self._preview_height / 2,
+            text=message,
+            width=max(self._px(80), self._preview_width - self._px(24)),
+            justify="center",
+            fill="#64748b",
+            font=("Microsoft YaHei UI", 9),
+            tags=("preview-placeholder",),
+        )
+
+    def _update_preview(self) -> None:
+        image = self._selected_image()
+        if image is None:
+            self.preview_caption_var.set("未选择图片")
+            self._show_preview_message("在左侧列表选择图片，即可在这里预览")
+            return
+        self.preview_caption_var.set(image)
+        if self._saved_config is None:
+            self._show_preview_message("请先选择壁纸文件夹")
+            return
+        if Image is None or ImageOps is None or ImageTk is None:
+            self._show_preview_message("当前环境缺少 Pillow，无法显示预览。")
+            return
+        path = self._saved_config.wallpaper_dir / image
+        try:
+            with Image.open(path) as source:
+                preview = ImageOps.exif_transpose(source)
+                preview.load()
+                width, height = preview.size
+                resampling = getattr(
+                    getattr(Image, "Resampling", Image), "LANCZOS"
+                )
+                preview.thumbnail(
+                    (self._preview_width, self._preview_height), resampling
+                )
+                if preview.mode not in ("RGB", "RGBA"):
+                    preview = preview.convert("RGBA")
+                photo = ImageTk.PhotoImage(preview)
+        except Exception:
+            # 预览是辅助功能；单张图片损坏或不支持时不影响列表、标签和切换。
+            self.preview_caption_var.set(f"{image} · 无法预览")
+            self._show_preview_message(
+                "无法读取这张图片，可能已损坏或格式不受支持。"
+            )
+            return
+        self._preview_photo = photo
+        self.preview_canvas.delete("all")
+        self.preview_canvas.create_image(
+            self._preview_width / 2,
+            self._preview_height / 2,
+            image=photo,
+            anchor="center",
+            tags=("preview-image",),
+        )
+        self.preview_caption_var.set(f"{image} · {width}×{height}")
 
     # ---------- 设置与筛选 ----------
 

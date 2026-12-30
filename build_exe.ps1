@@ -65,10 +65,18 @@ if (-not (Test-Path -LiteralPath $venvPython)) {
     }
 }
 
-Write-Host "正在安装 PyInstaller..."
-& $venvPython -m pip install --disable-pip-version-check --quiet "pyinstaller==6.22.3"
+Write-Host "正在安装 PyInstaller 与 Pillow..."
+& $venvPython -m pip install --disable-pip-version-check --quiet "pyinstaller==6.22.3" "pillow==13.0.0"
 if ($LASTEXITCODE -ne 0) {
-    throw "安装 PyInstaller 失败，请检查网络连接。"
+    Write-Host "默认软件源不可用，改为从阿里云镜像安装..."
+    & $venvPython -m pip install --disable-pip-version-check --quiet --index-url "https://mirrors.aliyun.com/pypi/simple/" "pyinstaller==6.22.3" "pillow==13.0.0"
+}
+if ($LASTEXITCODE -ne 0) {
+    Write-Host "阿里云镜像不可用，改为从 pypi.org 安装..."
+    & $venvPython -m pip install --disable-pip-version-check --quiet --index-url "https://pypi.org/simple" "pyinstaller==6.22.3" "pillow==13.0.0"
+}
+if ($LASTEXITCODE -ne 0) {
+    throw "安装打包依赖失败，请检查网络连接。"
 }
 
 Write-Host "正在生成单文件 EXE..."

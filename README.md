@@ -1,21 +1,23 @@
-# 轻壁纸 v1.2.1
+# 轻壁纸 v1.3.0
 
-一个只依赖 Python 标准库的 Windows 桌面壁纸工具：提供普通桌面窗口和命令行两种用法，支持定时轮换、立刻切换、给壁纸添加/删除/改名标签、按标签筛选切换范围。桌面窗口版还能检测桌面是否可见，在用户能看到壁纸时暂停自动切换计时，并提供可选的 AI 标签建议。
+一个以 Python 标准库为基础、仅用可选 Pillow 显示图片预览的 Windows 桌面壁纸工具：提供普通桌面窗口和命令行两种用法，支持定时轮换、立刻切换、给壁纸添加/删除/改名标签、按标签筛选切换范围。桌面窗口版还能在选中图片时显示缩略图预览、检测桌面是否可见并在用户能看到壁纸时暂停自动切换计时，并提供可选的 AI 标签建议。
+
+项目规格见 [docs/spec.md](docs/spec.md)，协作约定见 [AGENTS.md](AGENTS.md)，真实的 AI 协作记录与反思见 [docs/ai-log.md](docs/ai-log.md)。
 
 ## 环境
 
 - Windows 10 / 11
 - Python 3.10 或更新版本
-- 不需要安装任何第三方包
+- 源码版显示图片预览需要 Pillow；打包好的 EXE 已内置，无需另装
 - 图形界面使用 Python 自带的 Tkinter；Python 3.10 的官方 Windows 安装包默认包含它
 
 ## 桌面窗口版
 
 ### 直接运行 EXE（无需安装 Python）
 
-**不要直接双击工作区里的 `dist\LightWallpaper.exe`。**请用文件资源管理器打开 `dist` 文件夹，右键 `LightWallpaper-1.2.1.zip`，选择“全部解压缩”，解压到桌面或下载等普通目录（例如 `C:\Users\Countless\Desktop`），再运行解压出来的 `LightWallpaper.exe`。首次启动如果被 Windows SmartScreen 拦下，选择“更多信息 → 仍要运行”。
+**不要直接双击工作区里的 `dist\LightWallpaper.exe`。**请用文件资源管理器打开 `dist` 文件夹，右键 `LightWallpaper-1.3.0.zip`，选择“全部解压缩”，解压到桌面或下载等普通目录（例如 `C:\Users\Countless\Desktop`），再运行解压出来的 `LightWallpaper.exe`。首次启动如果被 Windows SmartScreen 拦下，选择“更多信息 → 仍要运行”。
 
-**不要解压到 `D:\DSH_workspace` 或 `dist` 里的任何子文件夹**（例如 `D:\DSH_workspace\wallpaper_tool\dist\LightWallpaper-1.2.1`）。那些位置仍在工作区内，解压出来的新文件还是会继承低完整性标签，错误照旧。判断方法：在资源管理器地址栏里不应再看到 `D:\DSH_workspace`，而应停在“桌面”或 `C:\Users\Countless\Desktop` 下的文件夹。
+**不要解压到 `D:\DSH_workspace` 或 `dist` 里的任何子文件夹**（例如 `D:\DSH_workspace\wallpaper_tool\dist\LightWallpaper-1.3.0`）。那些位置仍在工作区内，解压出来的新文件还是会继承低完整性标签，错误照旧。判断方法：在资源管理器地址栏里不应再看到 `D:\DSH_workspace`，而应停在“桌面”或 `C:\Users\Countless\Desktop` 下的文件夹。
 
 原因是：本项目的 EXE 在 DeepSeek Harness 工作区中生成，会继承 Windows 的“低完整性级别（Low Mandatory Level）”标签。Windows 启动这类 EXE 时，也会把进程降为低完整性；低完整性进程不能写 `%APPDATA%\WallpaperTool`，也不能设置桌面壁纸。典型报错是：
 
@@ -43,9 +45,9 @@ cd D:\DSH_workspace\wallpaper_tool
 python wallpaper_gui.py
 ```
 
-窗口是普通桌面窗口，不需要安装额外依赖。已有命令行配置时会直接读取同一个数据目录；窗口启动后默认**不会**自动切换，需要手动点击开始。
+窗口是普通桌面窗口。运行源码时，图片预览需要先安装 Pillow：`python -m pip install -r requirements.txt`；打包好的 EXE 已经内置，其他功能也不依赖第三方包。已有命令行配置时会直接读取同一个数据目录；窗口启动后默认**不会**自动切换，需要手动点击开始。
 
-需要确认版本时，可以运行 `python wallpaper.py --version`；标题栏和命令行帮助也会显示 `v1.2.1`。
+需要确认版本时，可以运行 `python wallpaper.py --version`；标题栏和命令行帮助也会显示 `v1.3.0`。
 
 ### 版本约定
 
@@ -58,8 +60,9 @@ python wallpaper_gui.py
 
 1. 点击“选择文件夹…”，选中存放壁纸的文件夹。
 2. 在“切换间隔”里填写 `30s`、`30m` 或 `2h`，点击“保存设置”。不修改时默认是 `30m`。
-3. 在列表里点选一张图片，在“选中图片的标签”里输入标签，再点“添加标签”。标签会显示在对应图片行的圆角标签块里；点击标签文字可以原地改名，点击 × 可以只删除这一个标签。
-4. 在“按标签筛选”里输入标签，点击“筛选”或按回车；列表只保留符合条件的图片，“同时具备”和“具备任意一个”分别对应命令行里的 `all` 和 `any`。
+3. 在列表里点选一张图片，列表右侧的“图片预览”会立即显示它的缩略图；切换选中、应用筛选或增删标签后会同步更新。
+4. 在“选中图片的标签”里输入标签，再点“添加标签”。标签会显示在对应图片行的圆角标签块里；点击标签文字可以原地改名，点击 × 可以只删除这一个标签。
+5. 在“按标签筛选”里输入标签，点击“筛选”或按回车；列表只保留符合条件的图片，“同时具备”和“具备任意一个”分别对应命令行里的 `all` 和 `any`。
 
 ### 日常使用
 
@@ -71,6 +74,7 @@ python wallpaper_gui.py
 | 开始自动切换 | 先保存当前间隔，再开始计时；需要保持窗口打开。桌面可见时自动暂停，累计满一个完整间隔后第一次切换 |
 | 停止 | 取消尚未执行的定时切换，恢复设置、筛选和标签编辑 |
 | 筛选 / 清除筛选 | 应用或清空标签条件；只修改筛选文字而不点“筛选”不会立即生效 |
+| 图片预览 | 选中列表中的图片后，在列表右侧按比例显示缩略图；未选中、图片损坏或缺少 Pillow 时显示可读提示 |
 | 添加标签 | 作用于列表里当前选中的图片；添加后标签会立即显示在该图片行的圆角标签块中 |
 | 标签块文字 / × | 单击标签文字可原地编辑并按 Enter 保存、按 Esc 取消；点击 × 只删除该标签；自动切换运行期间不可编辑 |
 | AI 建议标签 | 根据选中图片的文件名和已有标签请求候选标签；勾选并确认后才写入 |
@@ -80,7 +84,7 @@ python wallpaper_gui.py
 - 标签输入框支持空格、英文逗号、中文逗号和顿号分隔多个标签，例如 `风景 夜景` 或 `风景，夜景`。带空格的单个标签请写成 `"蓝色 天空"`。
 - 标签区分大小写，不能包含逗号，规则与命令行版一致。
 - 自动切换运行期间，设置、筛选、标签编辑和“立刻切换”会暂时禁用，只有“停止”可用；关闭窗口也会停止定时器。
-- 标签块空间不够时会自动换行；删除标签或收紧筛选后，原先选中的图片可能从列表里消失，这时需要重新选中图片再编辑标签。
+- 标签块空间不够时会自动换行；删除标签或收紧筛选后，原先选中的图片可能从列表里消失，此时预览会回到“未选择图片”，重新选中图片即可恢复预览和标签编辑。
 - 窗口底部的状态栏会显示保存结果、当前筛选命中的数量和最近一次切换结果；自动切换失败时不会弹窗打断，会在下个周期自动重试并更新状态栏。
 
 ### 自动切换的可见性保护
@@ -252,23 +256,24 @@ python wallpaper.py init "D:\新的壁纸目录" --interval 30m --force
 python -m unittest -v
 ```
 
-当前共 52 项测试，覆盖命令行核心、Tkinter 窗口逻辑（包括标签块的点击编辑/单标签删除、列表滚动后的点击定位与滚动位置保持、高 DPI 缩放计算、桌面可见时的暂停/续计与切换前确认）和 AI 标签建议（假模型、无网络）。测试使用假的壁纸设置函数，不会改动当前桌面壁纸。测试临时文件放在项目内的 `.test_tmp`，运行结束后自动清理。
+当前共 55 项测试，覆盖命令行核心、Tkinter 窗口逻辑（包括标签块的点击编辑/单标签删除、列表滚动后的点击定位与滚动位置保持、高 DPI 缩放计算、桌面可见时的暂停/续计与切换前确认、选中/筛选后的预览同步、损坏图片和缺少 Pillow 时的提示）和 AI 标签建议（假模型、无网络）。测试使用假的壁纸设置函数，不会改动当前桌面壁纸。测试临时文件放在项目内的 `.test_tmp`，运行结束后自动清理。
 
 ## 打包成 EXE
 
-在项目目录运行下面的命令，会创建独立的打包环境、安装固定版本的 PyInstaller，并生成 `dist\LightWallpaper.exe` 和带当前版本号的 `dist\LightWallpaper-1.2.1.zip`：
+在项目目录运行下面的命令，会创建独立的打包环境、安装固定版本的 PyInstaller 与 Pillow，并生成 `dist\LightWallpaper.exe` 和带当前版本号的 `dist\LightWallpaper-1.3.0.zip`：
 
 ```powershell
 cd D:\DSH_workspace\wallpaper_tool
 powershell -NoProfile -ExecutionPolicy Bypass -File .\build_exe.ps1
 ```
 
-脚本会从 `wallpaper.py` 的 `VERSION` 读取版本号，并组装发布用 ZIP；需要能访问 Python 包索引以下载 PyInstaller，过程中不会改动现有 Python 环境。重复打包会覆盖旧 EXE，并生成使用 `%USERPROFILE%\AppData\LocalLow\LightWallpaper\Runtime` 作为解压目录的新单文件程序；该目录及其上级目录都不需要事先手动创建。`build/`、`dist/`、`.build-tmp/` 和 `.build-venv/` 是生成目录，已加入 `.gitignore`，不会提交到 Git 仓库；发布给同学时可以直接附带重新生成的 `dist\LightWallpaper-1.2.1.zip`，或把它作为 GitHub Release 附件上传。数据仍保存在使用者的 `%APPDATA%\WallpaperTool`，不会写进程序目录；AI 配置只在使用者自己的环境变量里，不会打进 EXE。
+脚本会从 `wallpaper.py` 的 `VERSION` 读取版本号，并组装发布用 ZIP；需要能访问 Python 包索引以下载 PyInstaller 与 Pillow，过程中不会改动现有 Python 环境。重复打包会覆盖旧 EXE，并生成使用 `%USERPROFILE%\AppData\LocalLow\LightWallpaper\Runtime` 作为解压目录的新单文件程序；该目录及其上级目录都不需要事先手动创建。`build/`、`dist/`、`.build-tmp/` 和 `.build-venv/` 是生成目录，已加入 `.gitignore`，不会提交到 Git 仓库；发布给同学时可以直接附带重新生成的 `dist\LightWallpaper-1.3.0.zip`，或把它作为 GitHub Release 附件上传。数据仍保存在使用者的 `%APPDATA%\WallpaperTool`，不会写进程序目录；AI 配置只在使用者自己的环境变量里，不会打进 EXE。
 
 ## 项目结构
 
 ```text
 wallpaper_tool/
+├── AGENTS.md          # AI 与贡献者协作约定
 ├── ai_tags.py         # 可选 AI 标签建议、本地校验和环境变量配置
 ├── wallpaper.py       # 扫描、标签、筛选、轮换与命令行
 ├── wallpaper_gui.py   # 普通桌面窗口版（Tkinter）
@@ -276,11 +281,14 @@ wallpaper_tool/
 ├── test_wallpaper.py  # 核心与命令行测试
 ├── test_wallpaper_gui.py  # 桌面窗口逻辑测试
 ├── build_exe.ps1      # 一键生成单文件 EXE
+├── requirements.txt   # 源码版预览所需的 Pillow 固定版本
 ├── dist/
 │   ├── LightWallpaper.exe  # 打包产物（不提交 Git）
-│   └── LightWallpaper-1.2.1.zip  # 给同学解压后运行的发布包（不提交 Git）
+│   └── LightWallpaper-1.3.0.zip  # 给同学解压后运行的发布包（不提交 Git）
+├── docs/
+│   ├── spec.md        # 一页项目规格与验收标准
+│   └── ai-log.md      # 真实的 AI 协作过程与反思
 ├── README.md
-├── spec.md
 ├── 启动轻壁纸.bat
 └── .gitignore
 ```

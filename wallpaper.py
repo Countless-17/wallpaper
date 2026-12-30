@@ -23,7 +23,7 @@ from typing import Callable, Iterable, Sequence
 
 IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".bmp"}
 DEFAULT_INTERVAL_SECONDS = 30 * 60
-VERSION = "1.2.1"
+VERSION = "1.3.0"
 SPI_SETDESKWALLPAPER = 20
 SPIF_UPDATEINIFILE = 1
 SPIF_SENDCHANGE = 2
